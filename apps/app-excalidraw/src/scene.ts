@@ -1,0 +1,220 @@
+// What the page knows about a drawing, without Excalidraw or the DOM: whether
+// the canvas has another scene than the host, how a scene of the host goes onto
+// a canvas the person is using, and which part of it the assistant drew.
+
+export type Shape = { id: string; isDeleted?: boolean; [key: string]: unknown };
+
+/** What Excalidraw counts or fills in by itself, with nobody drawing: it is not
+ *  a change of the drawing. `status` is whether a picture could be shown.
+ *  `lastCommittedPoint` is only for the gesture: a file never has it. */
+const BOOKKEEPING = new Set([
+  "index",
+  "lastCommittedPoint",
+  "status",
+  "updated",
+  "version",
+  "versionNonce",
+]);
+
+/** A new shape has no list of arrows, and the same shape from a file has an empty one. */
+const isEmpty = (value: unknown) => value == null || (Array.isArray(value) && value.length === 0);
+
+/** Excalidraw changes a shape in place, with a new `version` and `versionNonce`. */
+const known = new WeakMap<Shape, { nonce: unknown; text: string; version: unknown }>();
+
+/** The content of a shape, as text. The order of its fields does not matter: an
+ *  undo builds the shape again. */
+function contentOf(shape: Shape): string {
+  const before = known.get(shape);
+  if (before && before.version === shape.version && before.nonce === shape.versionNonce) {
+    return before.text;
+  }
+  const text = JSON.stringify(shape, (_key, value) => {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+    const fields = Object.keys(value).sort();
+    const kept =
+      value === shape
+        ? fields.filter((field) => !BOOKKEEPING.has(field) && !isEmpty(value[field]))
+        : fields;
+    return Object.fromEntries(kept.map((field) => [field, value[field]]));
+  });
+  known.set(shape, { nonce: shape.versionNonce, text, version: shape.version });
+  return text;
+}
+
+/** The content of every shape of a scene by id, in their order. */
+export type Content = ReadonlyMap<string, string>;
+
+export function contentOfScene(shapes: readonly Shape[]): Content {
+  return new Map(
+    shapes.filter((shape) => !shape.isDeleted).map((shape) => [shape.id, contentOf(shape)]),
+  );
+}
+
+export function isSameContent(a: Content, b: Content): boolean {
+  if (a.size !== b.size) return false;
+  const others = b.entries();
+  for (const [id, text] of a) {
+    const [otherId, otherText] = others.next().value as [string, string];
+    if (id !== otherId || text !== otherText) return false;
+  }
+  return true;
+}
+
+/**
+ * The scene of the host with what the person did that the host does not have yet.
+ * `told` is the last content that the host and the page both had. A shape that the
+ * host left as it was keeps the one of the canvas. `inHand` are the shapes the
+ * person is drawing or writing now: they always stay.
+ */
+export function mergeScene(
+  pushed: readonly Shape[],
+  canvas: readonly Shape[],
+  told: Content,
+  inHand: ReadonlySet<string>,
+): Shape[] {
+  const mine = new Map(
+    canvas.filter((shape) => !shape.isDeleted).map((shape) => [shape.id, shape]),
+  );
+  const merged: Shape[] = [];
+  for (const shape of pushed) {
+    const own = mine.get(shape.id);
+    mine.delete(shape.id);
+    if (own && inHand.has(shape.id)) merged.push(own);
+    else if (shape.isDeleted || told.get(shape.id) !== contentOf(shape)) merged.push(shape);
+    else if (own) merged.push(own);
+  }
+  for (const [id, shape] of mine) if (!told.has(id) || inHand.has(id)) merged.push(shape);
+  return merged;
+}
+
+/** The ids that the generator of the app gives: `el-1`, `el-2`, … in each diagram. */
+const GENERATED_ID = /^el-(\d+)$/;
+
+/** How many shapes at the end of a file can be a generated diagram: their numbers
+ *  are all of the ones from 1 on. */
+function countGenerated(file: readonly Shape[]): number {
+  const numbers = new Set<number>();
+  let highest = 0;
+  let count = 0;
+  for (let at = file.length - 1; at >= 0; at -= 1) {
+    const { id, index, version } = file[at];
+    const number = Number(GENERATED_ID.exec(id)?.[1]);
+    if (!number || numbers.has(number) || index != null || version !== 1) break;
+    numbers.add(number);
+    highest = Math.max(highest, number);
+    if (highest === numbers.size) count = numbers.size;
+  }
+  return count;
+}
+
+/**
+ * The diagram that the assistant has just generated, by the ids of its shapes on the
+ * canvas, and whether it is the whole file. The app writes it into the file and sends
+ * the whole scene, in the same message as a file that another program changed. The
+ * diagram can be told by its shapes: their ids, and no `index`, which a canvas gives
+ * to every shape that it saves. `restored` is the file as the canvas takes it, and a
+ * shape that is `shown` already is of an older diagram.
+ */
+export function newDiagram(
+  file: readonly Shape[],
+  restored: readonly Shape[],
+  shown: Content,
+): { shapes: ReadonlySet<string>; isWholeFile: boolean } {
+  const count = countGenerated(file);
+  const last = new Set(
+    withUniqueIds(file)
+      .slice(file.length - count)
+      .map(({ id }) => id),
+  );
+  const drawn = [...contentOfScene(restored)].filter(
+    ([id, text]) => last.has(id) && shown.get(id) !== text,
+  );
+  return {
+    shapes: new Set(drawn.map(([id]) => id)),
+    isWholeFile: count > 0 && count === file.length,
+  };
+}
+
+/**
+ * Gives a new id to each shape whose id the file already used, and to what refers
+ * to it in the same diagram: every generated diagram starts again at `el-1`. The
+ * same file always gets the same ids.
+ */
+export function withUniqueIds(shapes: readonly Shape[]): Shape[] {
+  const used = new Set<string>();
+  const taken = new Set(shapes.map(({ id }) => id));
+  const result: Shape[] = [];
+  let diagram: Shape[] = [];
+  let ids = new Set<string>();
+  const close = () => {
+    const renamed = new Map<string, string>();
+    for (const id of ids) {
+      if (!used.has(id)) {
+        used.add(id);
+        continue;
+      }
+      let copy = 2;
+      while (taken.has(`${id}~${copy}`)) copy += 1;
+      renamed.set(id, `${id}~${copy}`);
+      taken.add(`${id}~${copy}`);
+    }
+    const nameOf = (id: unknown) => renamed.get(id as string) ?? id;
+    const bound = (binding: unknown) =>
+      binding && typeof binding === "object" && "elementId" in binding
+        ? { ...binding, elementId: nameOf(binding.elementId) }
+        : binding;
+    for (const shape of diagram) {
+      if (renamed.size === 0) {
+        result.push(shape);
+        continue;
+      }
+      const next: Shape = { ...shape, id: nameOf(shape.id) as string };
+      for (const key of ["containerId", "frameId"]) if (next[key]) next[key] = nameOf(next[key]);
+      for (const key of ["startBinding", "endBinding"]) if (next[key]) next[key] = bound(next[key]);
+      if (Array.isArray(next.boundElements)) {
+        next.boundElements = next.boundElements.map((other) =>
+          other && typeof other === "object" ? { ...other, id: nameOf(other.id) } : other,
+        );
+      }
+      result.push(next);
+    }
+    diagram = [];
+    ids = new Set();
+  };
+  for (const shape of shapes) {
+    if (ids.has(shape.id)) close();
+    // A shape of an old file can have no id: it gets one when it is restored.
+    if (shape.id) ids.add(shape.id);
+    diagram.push(shape);
+  }
+  close();
+  return result;
+}
+
+/** Pictures that left the file, with the shapes that left together with them. */
+export interface Departure {
+  pictures: ReadonlySet<string>;
+  shapes: ReadonlySet<string>;
+}
+
+/**
+ * The pictures of the canvas that go to the file. Excalidraw never forgets a
+ * picture, so one that left the file would come back with the next save. It goes
+ * only when a shape uses it, or when the person undid what took it away: a shape
+ * that left with it is back.
+ */
+export function picturesToSave<T>(
+  pictures: Readonly<Record<string, T>>,
+  shapes: readonly Shape[],
+  departures: readonly Departure[],
+): Record<string, T> {
+  const live = shapes.filter((shape) => !shape.isDeleted);
+  const used = new Set(live.map(({ fileId }) => fileId));
+  const gone = departures.filter((departure) => !live.some(({ id }) => departure.shapes.has(id)));
+  return Object.fromEntries(
+    Object.entries(pictures).filter(
+      ([id]) => used.has(id) || !gone.some((departure) => departure.pictures.has(id)),
+    ),
+  );
+}
