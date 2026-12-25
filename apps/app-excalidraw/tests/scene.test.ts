@@ -1,0 +1,189 @@
+import { describe, expect, it } from "bun:test";
+import {
+  contentOfScene,
+  isSameContent,
+  mergeScene,
+  newDiagram,
+  picturesToSave,
+  type Shape,
+  withUniqueIds,
+} from "../src/scene";
+
+const shape = (id: string, over: Record<string, unknown> = {}): Shape => ({
+  id,
+  type: "rectangle",
+  x: 10,
+  y: 20,
+  index: "a0",
+  version: 7,
+  versionNonce: 70,
+  updated: 1,
+  isDeleted: false,
+  ...over,
+});
+/** A shape as the generator of the app writes it. */
+const generated = (n: number, over: Record<string, unknown> = {}): Shape =>
+  shape(`el-${n}`, { index: undefined, version: 1, versionNonce: n, ...over });
+const ids = (shapes: readonly Shape[]) => shapes.map(({ id }) => id);
+const same = (a: Shape[], b: Shape[]) => isSameContent(contentOfScene(a), contentOfScene(b));
+
+describe("is it another scene", () => {
+  it("is the same after what the editor does by itself: counters, places, a picture that loaded", () => {
+    const loaded = [shape("a", { status: "pending" }), shape("b")];
+    const later = [
+      shape("a", { index: "a5", status: "saved", updated: 9, version: 8, versionNonce: 80 }),
+      shape("b"),
+    ];
+    expect(same(loaded, later)).toBe(true);
+  });
+
+  it("is the same when an undo built the shape again with its fields in another order", () => {
+    const { x, ...rest } = shape("a", { roundness: { type: 3, value: 1 } });
+    expect(
+      same([{ x, ...rest }], [{ ...rest, x, roundness: { value: 1, type: 3 } } as Shape]),
+    ).toBe(true);
+  });
+
+  it("is the same when the file has an empty list where a new shape has nothing", () => {
+    const drawn = shape("a", { boundElements: null, link: null });
+    expect(same([drawn], [shape("a", { boundElements: [] })])).toBe(true);
+    const bound = shape("a", { boundElements: [{ id: "b", type: "arrow" }] });
+    expect(same([drawn], [bound])).toBe(false);
+  });
+
+  it("is another one with a shape more, less, moved, or in another place of the pile", () => {
+    const loaded = [shape("a"), shape("b")];
+    expect(same(loaded, [...loaded, shape("c")])).toBe(false);
+    expect(same(loaded, [shape("a")])).toBe(false);
+    expect(same(loaded, [shape("a"), shape("b", { isDeleted: true })])).toBe(false);
+    expect(same(loaded, [shape("a"), shape("b", { x: 11, versionNonce: 71 })])).toBe(false);
+    expect(same(loaded, [shape("b"), shape("a")])).toBe(false);
+  });
+
+  it("sees a shape that the editor changed in place", () => {
+    const drawn = shape("a");
+    const before = contentOfScene([drawn]);
+    Object.assign(drawn, { x: 99, version: 8, versionNonce: 71 });
+    expect(isSameContent(before, contentOfScene([drawn]))).toBe(false);
+  });
+});
+
+describe("a scene of the host on a canvas in use", () => {
+  const nothing = new Set<string>();
+
+  it("keeps a stroke that the host was not told about, over the new scene", () => {
+    const told = contentOfScene([shape("a")]);
+    const canvas = [shape("a"), shape("stroke")];
+    const pushed = [shape("a", { x: 50, versionNonce: 5 }), shape("new")];
+    const next = mergeScene(pushed, canvas, told, nothing);
+    expect(ids(next)).toEqual(["a", "new", "stroke"]);
+    expect(next[0].x).toBe(50);
+  });
+
+  it("takes away what the host took away, also with a change on top", () => {
+    const told = contentOfScene([shape("a"), shape("b")]);
+    const canvas = [shape("a"), shape("b", { x: 1, versionNonce: 5 })];
+    expect(ids(mergeScene([shape("a")], canvas, told, nothing))).toEqual(["a"]);
+  });
+
+  it("keeps a move and a delete that the host was not told about", () => {
+    const told = contentOfScene([shape("a"), shape("b")]);
+    const moved = shape("a", { x: 1, versionNonce: 5 });
+    expect(mergeScene([shape("a"), shape("b")], [moved], told, nothing)).toEqual([moved]);
+  });
+
+  it("never takes away the shape in the hand of the person", () => {
+    const told = contentOfScene([shape("half")]);
+    const canvas = [shape("half", { width: 80, versionNonce: 5 })];
+    expect(mergeScene([shape("x")], canvas, told, new Set(["half"]))).toEqual([
+      shape("x"),
+      canvas[0],
+    ]);
+  });
+});
+
+describe("what the assistant drew", () => {
+  const drawn = (file: Shape[], canvas: Shape[] = []) => {
+    const { shapes, isWholeFile } = newDiagram(file, withUniqueIds(file), contentOfScene(canvas));
+    return { shapes: [...shapes].sort(), isWholeFile };
+  };
+  const nothing = { shapes: [], isWholeFile: false };
+
+  it("is the diagram at the end, in any order of its numbers", () => {
+    const file = [shape("mine"), generated(3), generated(1), generated(2)];
+    expect(drawn(file, [shape("mine")])).toEqual({
+      shapes: ["el-1", "el-2", "el-3"],
+      isWholeFile: false,
+    });
+  });
+
+  it("is the whole file when the file has nothing else", () => {
+    const file = [generated(1), generated(2)];
+    expect(drawn(file, [shape("mine")])).toEqual({ shapes: ["el-1", "el-2"], isWholeFile: true });
+  });
+
+  it("is only the last diagram when the canvas shows others", () => {
+    const before = [generated(1), generated(2), generated(3), generated(4)];
+    const file = [...before, generated(1, { y: 500 }), generated(2, { y: 500 })];
+    expect(drawn(file, before)).toEqual({ shapes: ["el-1~2", "el-2~2"], isWholeFile: false });
+    expect(drawn(file, withUniqueIds(file))).toEqual(nothing);
+  });
+
+  it("is nothing when the shapes come from a canvas or from another program", () => {
+    expect(drawn([])).toEqual(nothing);
+    expect(drawn([shape("mine")])).toEqual(nothing);
+    expect(drawn([generated(1), shape("mine")])).toEqual(nothing);
+    expect(drawn([generated(1, { index: "a1" })])).toEqual(nothing);
+    expect(drawn([generated(1, { version: 2 })])).toEqual(nothing);
+    expect(drawn([generated(2), generated(3)])).toEqual(nothing);
+  });
+});
+
+describe("two diagrams with the same ids", () => {
+  it("get their own ids, the same ones each time, with their arrows and texts", () => {
+    const diagram = () => [
+      generated(1, { boundElements: [{ id: "el-3", type: "arrow" }] }),
+      generated(2, { containerId: "el-1", frameId: "el-1" }),
+      generated(3, {
+        startBinding: { elementId: "el-1", gap: 4 },
+        endBinding: { elementId: "mine", gap: 4 },
+      }),
+    ];
+    const file = [shape("mine"), ...diagram(), ...diagram()];
+    const result = withUniqueIds(file);
+    expect(result.slice(0, 4)).toEqual(file.slice(0, 4));
+    expect(ids(result.slice(4))).toEqual(["el-1~2", "el-2~2", "el-3~2"]);
+    expect(result[4].boundElements).toEqual([{ id: "el-3~2", type: "arrow" }]);
+    expect(result[5]).toMatchObject({ containerId: "el-1~2", frameId: "el-1~2" });
+    expect(result[6].startBinding).toEqual({ elementId: "el-1~2", gap: 4 });
+    expect(result[6].endBinding).toEqual({ elementId: "mine", gap: 4 });
+    expect(withUniqueIds(file)).toEqual(result);
+    expect(new Set(ids(withUniqueIds([...result, ...diagram()]))).size).toBe(10);
+  });
+
+  it("leaves shapes with no id alone", () => {
+    const old = [{ type: "line" }, { type: "line" }] as unknown as Shape[];
+    expect(withUniqueIds(old)).toEqual(old);
+  });
+});
+
+describe("the pictures that go to the file", () => {
+  const pictures = { used: 1, unused: 2, left: 3, leftUnused: 4 };
+  const departures = [{ pictures: new Set(["left", "leftUnused"]), shapes: new Set(["old"]) }];
+
+  it("are not the ones that left, and are the others with no shape", () => {
+    const shapes = [shape("a", { fileId: "used" })];
+    expect(picturesToSave(pictures, shapes, departures)).toEqual({ used: 1, unused: 2 });
+  });
+
+  it("are all again when the person undoes what took them away", () => {
+    expect(picturesToSave(pictures, [shape("old")], departures)).toEqual(pictures);
+    const deleted = [shape("old", { isDeleted: true })];
+    expect(picturesToSave(pictures, deleted, departures)).toEqual({ used: 1, unused: 2 });
+  });
+
+  it("are the ones that a shape uses again", () => {
+    const pasted = [shape("b", { fileId: "left" })];
+    expect(picturesToSave(pictures, pasted, departures)).toEqual({ used: 1, unused: 2, left: 3 });
+  });
+});
