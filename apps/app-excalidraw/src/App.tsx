@@ -148,7 +148,7 @@ function restitchBoundary(
   });
   const nearest = (x: number, y: number): AnyElement | null => {
     let best: AnyElement | null = null;
-    let bestD = Infinity;
+    let bestD = Number.POSITIVE_INFINITY;
     for (const t of targets) {
       const c = center(t);
       const d = (c.x - x) ** 2 + (c.y - y) ** 2;

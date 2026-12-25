@@ -37,6 +37,25 @@ describe("is it another scene", () => {
     expect(same(loaded, later)).toBe(true);
   });
 
+  it("is the same after a stroke of the pen or a line of many clicks, which only the canvas has the last point of", () => {
+    for (const type of ["freedraw", "line", "arrow"]) {
+      const points = [
+        [0, 0],
+        [5, 3],
+        [9, 4],
+      ];
+      expect(
+        same(
+          [shape("a", { type, points, lastCommittedPoint: [9, 4] })],
+          [shape("a", { type, points, lastCommittedPoint: null })],
+        ),
+      ).toBe(true);
+      expect(
+        same([shape("a", { type, points })], [shape("a", { type, points: points.slice(0, 2) })]),
+      ).toBe(false);
+    }
+  });
+
   it("is the same when an undo built the shape again with its fields in another order", () => {
     const { x, ...rest } = shape("a", { roundness: { type: 3, value: 1 } });
     expect(

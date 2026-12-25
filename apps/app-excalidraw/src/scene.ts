@@ -5,8 +5,16 @@
 export type Shape = { id: string; isDeleted?: boolean; [key: string]: unknown };
 
 /** What Excalidraw counts or fills in by itself, with nobody drawing: it is not
- *  a change of the drawing. `status` is whether a picture could be shown. */
-const BOOKKEEPING = new Set(["index", "status", "updated", "version", "versionNonce"]);
+ *  a change of the drawing. `status` is whether a picture could be shown.
+ *  `lastCommittedPoint` is only for the gesture: a file never has it. */
+const BOOKKEEPING = new Set([
+  "index",
+  "lastCommittedPoint",
+  "status",
+  "updated",
+  "version",
+  "versionNonce",
+]);
 
 /** A new shape has no list of arrows, and the same shape from a file has an empty one. */
 const isEmpty = (value: unknown) => value == null || (Array.isArray(value) && value.length === 0);
