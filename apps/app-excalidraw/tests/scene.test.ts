@@ -99,10 +99,30 @@ describe("a scene of the host on a canvas in use", () => {
     expect(next[0].x).toBe(50);
   });
 
-  it("takes away what the host took away, also with a change on top", () => {
+  it("takes away what the host took away, and not what the person changed since then", () => {
     const told = contentOfScene([shape("a"), shape("b")]);
-    const canvas = [shape("a"), shape("b", { x: 1, versionNonce: 5 })];
-    expect(ids(mergeScene([shape("a")], canvas, told, nothing))).toEqual(["a"]);
+    expect(ids(mergeScene([shape("a")], [shape("a"), shape("b")], told, nothing))).toEqual(["a"]);
+    const mine = shape("b", { x: 1, versionNonce: 5 });
+    expect(mergeScene([shape("a")], [shape("a"), mine], told, nothing)).toContain(mine);
+    const gone = shape("b", { isDeleted: true });
+    expect(mergeScene([shape("a"), gone], [shape("a"), mine], told, nothing)).toContain(mine);
+  });
+
+  it("keeps the shape that the person changed when the host has another one of it", () => {
+    const mine = shape("a", { x: 1, versionNonce: 5 });
+    const theirs = shape("a", { x: 50, versionNonce: 6 });
+    const told = contentOfScene([shape("a")]);
+    expect(mergeScene([theirs], [mine], told, nothing)).toEqual([mine]);
+    expect(mergeScene([theirs], [shape("a")], told, nothing)).toEqual([theirs]);
+  });
+
+  it("a shape that the person deleted stays away, and what was tied to it does not go", () => {
+    const [box, arrow] = [shape("box"), shape("arrow", { startBinding: { elementId: "box" } })];
+    const told = contentOfScene([box, arrow]);
+    expect(mergeScene([box, arrow, shape("new")], [box], told, nothing)).toEqual([
+      box,
+      shape("new"),
+    ]);
   });
 
   it("keeps a move and a delete that the host was not told about", () => {

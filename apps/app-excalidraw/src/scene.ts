@@ -64,8 +64,9 @@ export function isSameContent(a: Content, b: Content): boolean {
 /**
  * The scene of the host with what the person did that the host does not have yet.
  * `told` is the last content that the host and the page both had. A shape that the
- * host left as it was keeps the one of the canvas. `inHand` are the shapes the
- * person is drawing or writing now: they always stay.
+ * person changed since then stays, also when the scene has another one or none: the
+ * host is told of it after this. `inHand` are the shapes the person is drawing or
+ * writing now: they always stay. A shape that only the person deleted stays away.
  */
 export function mergeScene(
   pushed: readonly Shape[],
@@ -76,15 +77,16 @@ export function mergeScene(
   const mine = new Map(
     canvas.filter((shape) => !shape.isDeleted).map((shape) => [shape.id, shape]),
   );
+  const isMine = (shape: Shape) => inHand.has(shape.id) || told.get(shape.id) !== contentOf(shape);
   const merged: Shape[] = [];
   for (const shape of pushed) {
     const own = mine.get(shape.id);
     mine.delete(shape.id);
-    if (own && inHand.has(shape.id)) merged.push(own);
+    if (own && isMine(own)) merged.push(own);
     else if (shape.isDeleted || told.get(shape.id) !== contentOf(shape)) merged.push(shape);
     else if (own) merged.push(own);
   }
-  for (const [id, shape] of mine) if (!told.has(id) || inHand.has(id)) merged.push(shape);
+  for (const shape of mine.values()) if (isMine(shape)) merged.push(shape);
   return merged;
 }
 

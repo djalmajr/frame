@@ -9,18 +9,17 @@ import {
 import "@excalidraw/excalidraw/index.css";
 import { parseMermaidToExcalidraw } from "@excalidraw/mermaid-to-excalidraw";
 import { frameSDK, useFrameSDK } from "@zomme/frame-react";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  type Content,
   contentOfScene,
   type Departure,
   isSameContent,
-  mergeScene,
   newDiagram,
   picturesToSave,
   type Shape,
   withUniqueIds,
 } from "./scene";
+import { createSync } from "./sync";
 
 interface Scene {
   appState?: Record<string, unknown>;
@@ -52,18 +51,6 @@ interface ApplyMermaidResult {
   removed: number;
   error?: string;
 }
-
-/** How long a change waits for the next one before it goes to the host. */
-const SEND_DELAY_MS = 80;
-/** The app answers `ok` to a change that comes while it still writes a diagram of
- *  the assistant, and drops it (`suppressSave`). That can last until shortly after
- *  the new scene is here: what was sent in this time is sent once more after it. */
-const REPEAT_AFTER_MS = 1_000;
-/** It drops a change also while it reads the file again, just before the new scene
- *  comes: what was sent in this time can be missing there by mistake. Shorter than
- *  the 400 ms the app waits before it writes: a stroke that the person gave up for
- *  the file on the disk is older. */
-const MAYBE_DROPPED_MS = 300;
 
 /** Gap (px) left between existing content and an appended diagram. */
 const APPEND_GAP = 80;
@@ -216,8 +203,8 @@ interface ExcalidrawFrameProps {
  * before that waits.
  *
  * Save: the guest does NOT own persistence/debounce. It pushes the current scene
- * to the host via `props.save` when its content is not the one the host has: the
- * scene of the last load, as `restoreElements` left it, or the last one sent. So a
+ * to the host via `props.save` when its shapes or its background are not the ones the
+ * host has: the scene of the last load, as `restoreElements` left it, or the last one sent. So a
  * load is never written back, however late the editor reports it, and a stroke is
  * never taken for a load, however early it is drawn.
  *
@@ -231,41 +218,29 @@ export function App() {
   /** A scene of the host that is not on the canvas yet. */
   const waiting = useRef<Scene | undefined>(undefined);
   const loads = useRef(0);
-  const loadedAt = useRef(0);
   const ready = useRef(false);
-  /** The content that the host and the canvas both had last. */
-  const told = useRef<Content>(new Map());
-  /** What was `told` before each send of the last moments. */
-  const toldBefore = useRef<{ at: number; content: Content }[]>([]);
   const departures = useRef<Departure[]>([]);
-  const sendTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const repeatTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  /** The content that waits for `sendTimer`. */
-  const queued = useRef<Content | undefined>(undefined);
   const pointerWasDown = useRef(false);
   const propsRef = useRef(props);
   propsRef.current = props;
 
-  const send = useCallback(() => {
-    const api = apiRef.current;
-    clearTimeout(sendTimer.current);
-    queued.current = undefined;
-    if (!api || loads.current === 0) return;
-    toldBefore.current = toldBefore.current.filter(({ at }) => at > Date.now() - MAYBE_DROPPED_MS);
-    toldBefore.current.push({ at: Date.now(), content: told.current });
-    told.current = contentOfScene(api.getSceneElements());
-    const save = () =>
-      void propsRef.current.save?.({
-        appState: { viewBackgroundColor: api.getAppState().viewBackgroundColor },
-        elements: api.getSceneElements(),
-        // Persist image blobs alongside elements so images survive a reopen.
-        files: picturesToSave(api.getFiles(), api.getSceneElements(), departures.current),
-      });
-    save();
-    clearTimeout(repeatTimer.current);
-    const left = loadedAt.current + REPEAT_AFTER_MS - Date.now();
-    if (left > 0) repeatTimer.current = setTimeout(save, left);
-  }, []);
+  const [sync] = useState(() =>
+    createSync({
+      canvas: () => ({
+        background: apiRef.current.getAppState().viewBackgroundColor,
+        shapes: apiRef.current.getSceneElements(),
+      }),
+      save: () => {
+        const api = apiRef.current;
+        void propsRef.current.save?.({
+          appState: { viewBackgroundColor: api.getAppState().viewBackgroundColor },
+          elements: api.getSceneElements(),
+          // Persist image blobs alongside elements so images survive a reopen.
+          files: picturesToSave(api.getFiles(), api.getSceneElements(), departures.current),
+        });
+      },
+    }),
+  );
 
   /** The canvas goes to `next`, and the file keeps only `pictures`. */
   const leavePictures = useCallback((next: readonly Shape[], pictures: ReadonlySet<string>) => {
@@ -295,7 +270,6 @@ export function App() {
     const scene = waiting.current;
     if (!api || !ready.current || !scene) return;
     waiting.current = undefined;
-    clearTimeout(repeatTimer.current);
     const first = loads.current === 0;
     loads.current += 1;
 
@@ -313,8 +287,11 @@ export function App() {
     const inHand = new Set<string>(
       [editingTextElement, multiElement, newElement].filter(Boolean).map(({ id }) => id),
     );
-    const certain = toldBefore.current.find(({ at }) => at > Date.now() - MAYBE_DROPPED_MS);
-    const merged = mergeScene(restored, canvas, certain?.content ?? told.current, inHand);
+    const { background, shapes: merged } = sync.load(
+      restored,
+      scene.appState?.viewBackgroundColor as string | undefined,
+      inHand,
+    );
     const next = first ? merged : withNewNonces(merged, canvas);
 
     // What the assistant drew, and the drawing without it.
@@ -329,23 +306,21 @@ export function App() {
       ...departure,
       pictures: new Set([...departure.pictures].filter((id) => !pictures.has(id))),
     }));
-    // From here on the host has this scene; what the person did besides is news.
-    told.current = contentOfScene(restored);
-    toldBefore.current = [];
-    loadedAt.current = Date.now();
-
     // Register image blobs before the scene references them, or the image
     // elements render broken (e.g. a pasted image, or a Mermaid image fallback).
     if (files.length > 0) api.addFiles(files);
     leavePictures(next, pictures);
-    api.updateScene({ appState: scene.appState ?? {}, captureUpdate: CaptureUpdateAction.NEVER });
+    api.updateScene({
+      appState: { ...scene.appState, viewBackgroundColor: background },
+      captureUpdate: CaptureUpdateAction.NEVER,
+    });
     const base = isStep ? rest : next;
     if (first || !isSameContent(contentOfScene(base), now)) {
       replaceScene(base, "none");
       if (!first) api.history.clear();
     }
     if (isStep) replaceScene(next, "step");
-  }, [leavePictures, replaceScene]);
+  }, [leavePictures, replaceScene, sync]);
 
   // Host-callable RPC: render a Mermaid diagram into THIS canvas. Conversion has
   // to happen here, in the iframe — `parseMermaidToExcalidraw` drives mermaid's
@@ -445,11 +420,11 @@ export function App() {
       api.scrollToContent?.(placed as never, { fitToContent: true, animate: true });
       // Persist immediately (don't wait on the coalesced onChange) so a quick
       // tab switch right after generating can't drop it.
-      send();
+      sync.send();
 
       return { ok: true, mode: effectiveMode, added: placed.length, removed };
     },
-    [leavePictures, replaceScene, send],
+    [leavePictures, replaceScene, sync],
   );
 
   // Apply the scene the host pushes. `props` is reactive (useSyncExternalStore),
@@ -478,7 +453,10 @@ export function App() {
   // Excalidraw calls this for everything, also a pan or a font that loaded late,
   // but not before it is ready.
   const handleChange = useCallback(
-    (elements: readonly any[], appState: { cursorButton: "down" | "up" }) => {
+    (
+      shapes: readonly any[],
+      appState: { cursorButton: "down" | "up"; viewBackgroundColor: string },
+    ) => {
       const released = pointerWasDown.current && appState.cursorButton === "up";
       pointerWasDown.current = appState.cursorButton === "down";
       if (!ready.current) {
@@ -486,23 +464,9 @@ export function App() {
         // Not here: the editor is still in the middle of its own update.
         queueMicrotask(applyWaiting);
       }
-      if (loads.current === 0) return;
-      const content = contentOfScene(elements);
-      if (isSameContent(content, told.current)) {
-        clearTimeout(sendTimer.current);
-        queued.current = undefined;
-        return;
-      }
-      // Coalesce rapid changes, then push the current scene to the host. A stroke
-      // that ended goes at once: the canvas can be closed right after it. A pan
-      // changes nothing, and must not hold back what waits.
-      if (released) return send();
-      if (queued.current && isSameContent(content, queued.current)) return;
-      queued.current = content;
-      clearTimeout(sendTimer.current);
-      sendTimer.current = setTimeout(send, SEND_DELAY_MS);
+      sync.changed({ background: appState.viewBackgroundColor, shapes }, released);
     },
-    [applyWaiting, send],
+    [applyWaiting, sync],
   );
 
   return (
