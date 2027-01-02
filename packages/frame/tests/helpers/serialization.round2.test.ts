@@ -180,3 +180,84 @@ describe("registry-limit warning once per side (R7)", () => {
     }
   });
 });
+
+describe("what the other side gets, over a real port", () => {
+  const overAPort = async (value: unknown): Promise<any> => {
+    const registry = new Map<string, CallableFunction>();
+    const { serialized, transferables } = serializeValue(value, registry, new Set<string>());
+    const channel = new MessageChannel();
+    const received = new Promise<unknown>((resolve) => {
+      channel.port2.onmessage = (event) => resolve(event.data);
+    });
+    channel.port1.postMessage(serialized, transferables);
+    const data = await received;
+    channel.port1.close();
+    return deserializeValue(data, (id) => registry.get(id) as CallableFunction);
+  };
+
+  it("the error of a cancelled request keeps its name, and the rest arrives", async () => {
+    const control = new AbortController();
+    control.abort();
+    const back = await overAPort({ kept: 1, reason: control.signal.reason });
+    expect(back.kept).toBe(1);
+    expect(back.reason.message).toBe(control.signal.reason.message);
+    // The DOMException of happy-dom loses its name in the clone: the browser
+    // test "the error of a cancelled request" looks at the other side.
+    const { serialized } = serializeValue(control.signal.reason, new Map(), new Set<string>());
+    expect((serialized as DOMException).name).toBe("AbortError");
+    expect(serialized).toBeInstanceOf(DOMException);
+  });
+
+  it("an error keeps its type, stack and cause, and a class of the sender is an Error", async () => {
+    class Refused extends Error {
+      override name = "Refused";
+    }
+    const wrong = new TypeError("not a number", { cause: new RangeError("too big") });
+    const back = await overAPort({ refused: new Refused("no"), wrong });
+    expect(back.wrong).toBeInstanceOf(TypeError);
+    expect(back.wrong.stack).toBe(wrong.stack);
+    expect(back.refused).toBeInstanceOf(Error);
+    expect(back.refused.message).toBe("no");
+  });
+
+  it("a hole of a list stays a hole", async () => {
+    const list = [1, 2, 3];
+    delete list[1];
+    const back = await overAPort({ list });
+    expect(back.list).toHaveLength(3);
+    expect(1 in back.list).toBe(false);
+  });
+});
+
+describe("one bad value and its functions", () => {
+  it("walks the cause of an error, with the functions in it, both ways", () => {
+    const registry = new Map<string, CallableFunction>();
+    const retry = () => "again";
+    const { serialized } = serializeValue(
+      new Error("x", { cause: { retry } }),
+      registry,
+      new Set<string>(),
+    );
+    const back = deserializeValue(
+      serialized,
+      (id) => registry.get(id) as CallableFunction,
+    ) as Error & { cause: { retry: () => string } };
+    expect(back.cause.retry()).toBe("again");
+  });
+
+  it("an error that cannot be read does not stop the others", () => {
+    const bad = new Proxy(new Error("boom"), {
+      get(target, key) {
+        if (key === "message") throw new Error("no message");
+        return Reflect.get(target, key);
+      },
+    });
+    expect((roundTrip({ bad, kept: 7 }) as any).kept).toBe(7);
+  });
+
+  it("registers no function that goes with a dropped key of a Map", () => {
+    const registry = new Map<string, CallableFunction>();
+    serializeValue(new Map([[Symbol("no"), () => 1]]), registry, new Set<string>());
+    expect(registry.size).toBe(0);
+  });
+});

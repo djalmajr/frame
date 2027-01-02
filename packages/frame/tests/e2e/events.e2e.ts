@@ -78,6 +78,15 @@ describe("events in both directions", () => {
     );
   });
 
+  test("host to guest with the error of a cancelled request", async ({ app, browser, screen }) => {
+    await openReady(app, browser, screen);
+    await hostCall(browser, `window.__host.emitCancelled()`);
+    const events = guestFrame(browser).getByTestId("guest-events");
+    await expect(events).toContainText('"name": "AbortError"', { timeout: 10_000 });
+    await expect(events).toContainText('"name": "TypeError"');
+    await expect(events).toContainText("beside the error");
+  });
+
   test("host to guest with a function inside a Map", async ({ app, browser, screen }) => {
     await openReady(app, browser, screen);
     await hostCall(browser, `window.__host.emitMapCallback()`);

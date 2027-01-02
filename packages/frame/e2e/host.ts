@@ -217,6 +217,15 @@ window.__host = {
       bytes: new Uint8Array([1, 2, 3]),
     });
   },
+  emitCancelled: () => {
+    const control = new AbortController();
+    control.abort();
+    (frame as unknown as { emit: (n: string, d?: unknown) => void })?.emit("rich-event", {
+      kept: "beside the error",
+      reason: control.signal.reason,
+      wrong: new TypeError("not a number", { cause: new RangeError("too big") }),
+    });
+  },
   emitMapCallback: () => {
     (frame as unknown as { emit: (n: string, d?: unknown) => void })?.emit("map-callback", {
       callback: new Map([

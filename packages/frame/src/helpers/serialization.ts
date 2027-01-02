@@ -44,6 +44,46 @@ function setData(target: Record<string, unknown>, key: string, value: unknown): 
   });
 }
 
+function setHidden(target: object, key: string, value: unknown): void {
+  Object.defineProperty(target, key, {
+    configurable: true,
+    enumerable: false,
+    value,
+    writable: true,
+  });
+}
+
+/** The errors whose type the structured clone keeps; any other is an Error. */
+const ERROR_TYPES: Record<string, ErrorConstructor> = {
+  EvalError,
+  RangeError,
+  ReferenceError,
+  SyntaxError,
+  TypeError,
+  URIError,
+};
+
+/**
+ * What the structured clone carries of an error: type, message and stack
+ * (the cause is walked by the caller). Null when the error cannot be read.
+ * A DOMException is made again as one: its `name` is a getter that works
+ * only on a real one, and would fail the whole message.
+ */
+function copyError(error: Error): Error | null {
+  try {
+    const { message, name, stack } = error;
+    if (typeof DOMException !== "undefined" && error instanceof DOMException) {
+      return new DOMException(message, name) as unknown as Error;
+    }
+    const ErrorType = Object.hasOwn(ERROR_TYPES, name) ? ERROR_TYPES[name] : Error;
+    const copy = new (ErrorType as ErrorConstructor)(String(message));
+    setHidden(copy, "stack", typeof stack === "string" ? stack : "");
+    return copy;
+  } catch {
+    return null;
+  }
+}
+
 function isUnclonable(value: unknown): boolean {
   if (value === globalThis) return true;
   if (typeof Node !== "undefined" && value instanceof Node) return true;
@@ -226,7 +266,6 @@ export function serializeValue(
     if (input instanceof RegExp) {
       try {
         const copy = new RegExp(input.source, input.flags);
-        copy.lastIndex = input.lastIndex;
         seen.set(input, copy);
         assign(copy);
         return;
@@ -347,9 +386,13 @@ export function serializeValue(
             phase = "value";
             return false;
           }
-          startValue(entryValue, (result) => {
-            if (!droppedKey) shell.set(pendingKey, result === UNCLONABLE ? undefined : result);
-          });
+          // A dropped key takes its value with it: a function in it would stay
+          // in the registry, and nobody on the other side could release it.
+          if (!droppedKey) {
+            startValue(entryValue, (result) => {
+              shell.set(pendingKey, result === UNCLONABLE ? undefined : result);
+            });
+          }
           entryIndex++;
           phase = "key";
           return false;
@@ -384,30 +427,19 @@ export function serializeValue(
     }
 
     if (input instanceof Error) {
-      const shell = new Error(input.message);
-      try {
-        Object.setPrototypeOf(shell, Object.getPrototypeOf(input));
-      } catch {
-        // Keep the plain Error prototype.
-      }
-      seen.set(input, shell);
-      assign(shell);
-      const keys = ownKeys(input) ?? [];
-      let keyIndex = 0;
-      stack.push({
-        next(): boolean {
-          if (keyIndex >= keys.length) return true;
-          const key = keys[keyIndex++];
-          const read = readProp(input, key);
-          if (!read.ok) return false;
-          startValue(read.value, (result) => {
-            if (result !== UNCLONABLE)
-              setData(shell as unknown as Record<string, unknown>, key, result);
+      const copy = copyError(input);
+      if (copy) {
+        seen.set(input, copy);
+        assign(copy);
+        const cause = Object.hasOwn(input, "cause") ? readProp(input, "cause") : null;
+        if (cause?.ok) {
+          startValue(cause.value, (result) => {
+            if (result !== UNCLONABLE) setHidden(copy, "cause", result);
           });
-          return false;
-        },
-      });
-      return;
+        }
+        return;
+      }
+      // An error that cannot be read falls through to the own-field copy.
     }
 
     const keys = ownKeys(input);
@@ -504,7 +536,6 @@ export function deserializeValue(
     }
     if (input instanceof RegExp) {
       const copy = new RegExp(input.source, input.flags);
-      copy.lastIndex = input.lastIndex;
       seen.set(input, copy);
       assign(copy);
       return;
@@ -616,28 +647,13 @@ export function deserializeValue(
     }
 
     if (input instanceof Error) {
-      const shell = new Error(input.message);
-      try {
-        Object.setPrototypeOf(shell, Object.getPrototypeOf(input));
-      } catch {
-        // Keep the plain Error prototype.
+      // The clone of the browser is ours already; only its cause may hold
+      // function tokens.
+      seen.set(input, input);
+      assign(input);
+      if (Object.hasOwn(input, "cause")) {
+        startValue(input.cause, (child) => setHidden(input, "cause", child));
       }
-      seen.set(input, shell);
-      assign(shell);
-      const keys = ownKeys(input) ?? [];
-      let keyIndex = 0;
-      stack.push({
-        next(): boolean {
-          if (keyIndex >= keys.length) return true;
-          const key = keys[keyIndex++];
-          const read = readProp(input, key);
-          if (!read.ok) return false;
-          startValue(read.value, (child) => {
-            setData(shell as unknown as Record<string, unknown>, key, child);
-          });
-          return false;
-        },
-      });
       return;
     }
 

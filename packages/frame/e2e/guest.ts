@@ -26,7 +26,7 @@ const describe = (value: unknown): unknown => {
   if (value instanceof ArrayBuffer) return { bytes: [...new Uint8Array(value)] };
   if (value instanceof Date) return { date: value.toISOString() };
   if (value instanceof RegExp) return { regexp: value.source };
-  if (value instanceof Error) return { error: value.message };
+  if (value instanceof Error) return { error: value.message, name: value.name };
   if (value instanceof Map)
     return { map: [...value.entries()].map(([k, v]) => [describe(k), describe(v)]) };
   if (value instanceof Set) return { set: [...value].map(describe) };

@@ -262,8 +262,7 @@ describe("serialization", () => {
     };
 
     it("keeps Date, Map, Set, RegExp, Error, Blob and typed arrays at any depth", () => {
-      const error = new Error("boom") as Error & { detail?: string };
-      error.detail = "deep";
+      const error = new Error("boom");
       const value = {
         when: new Date("2027-01-02T03:04:05.000Z"),
         lookup: new Map([
@@ -290,7 +289,7 @@ describe("serialization", () => {
       expect(back.pattern.flags).toBe("gi");
       expect(back.failure).toBeInstanceOf(Error);
       expect(back.failure.message).toBe("boom");
-      expect(back.failure.detail).toBe("deep");
+      expect(back.failure.stack).toBe(error.stack);
       expect(back.blob).toBeInstanceOf(Blob);
       expect(back.blob.size).toBe(2);
       expect([...back.bytes]).toEqual([1, 2, 3]);

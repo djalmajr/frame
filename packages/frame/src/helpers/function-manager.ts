@@ -88,13 +88,27 @@ export class FunctionManager {
     serialized: unknown;
     transferables: Transferable[];
   } {
-    return serializeValue(value, this.#functionRegistry, this.#trackedFunctions, [], {
+    const { serialized, transferables } = this.#serializeWithIds(value, options);
+    return { serialized, transferables };
+  }
+
+  /** As `serialize`, with the ids of the functions that this message registers. */
+  #serializeWithIds(value: unknown, options?: { transferBuffers?: boolean }) {
+    const ids = new Set<string>();
+    const sent = serializeValue(value, this.#functionRegistry, ids, [], {
       ...options,
       limitWarn: !this.#registryLimitWarned,
       onRegistryLimit: () => {
         this.#registryLimitWarned = true;
       },
     });
+    for (const id of ids) this.#trackedFunctions.add(id);
+    return { ...sent, ids };
+  }
+
+  /** A message that did not go out: nobody on the other side can release these. */
+  #releaseAll(ids: Iterable<string>): void {
+    for (const id of ids) this.releaseFunction(id);
   }
 
   /**
@@ -142,14 +156,17 @@ export class FunctionManager {
       }, FUNCTION_CALL_TIMEOUT);
 
       this.#pendingFunctionCalls.set(callId, { reject, resolve, timeout });
+      let ids: Iterable<string> = [];
       const fail = (error: unknown) => {
+        this.#releaseAll(ids);
         clearTimeout(timeout);
         this.#pendingFunctionCalls.delete(callId);
         reject(error instanceof Error ? error : new Error(String(error)));
       };
 
       try {
-        const { serialized, transferables } = this.serialize(params);
+        const { ids: registered, serialized, transferables } = this.#serializeWithIds(params);
+        ids = registered;
         if (
           !this.#send(
             {
@@ -187,7 +204,7 @@ export class FunctionManager {
       const result = await fn(...args);
 
       // Serialize result (may contain functions)
-      const { serialized, transferables } = this.serialize(result);
+      const { ids, serialized, transferables } = this.#serializeWithIds(result);
 
       let answerSent = true;
       try {
@@ -204,6 +221,7 @@ export class FunctionManager {
         answerSent = false;
       }
       if (!answerSent) {
+        this.#releaseAll(ids);
         // The answer cannot be sent: tell the caller now instead of
         // leaving it to wait for the timeout.
         try {

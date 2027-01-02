@@ -153,13 +153,9 @@ function assertSpecial(original: unknown, back: unknown, path: string): void {
   if (original instanceof Error) {
     expect(back, `${path} is Error`).toBeInstanceOf(Error);
     expect((back as Error).message, `${path} message`).toBe(original.message);
-    for (const key of Object.keys(original)) {
-      assertSpecial(
-        (original as Record<string, unknown>)[key],
-        (back as Record<string, unknown>)[key],
-        `${path}.${key}`,
-      );
-    }
+    expect((back as Error).stack, `${path} stack`).toBe(original.stack);
+    // The clone of a browser carries no other field of an error.
+    expect(Object.keys(back as Error), `${path} keys`).toEqual([]);
     return;
   }
   if (original instanceof ArrayBuffer) {

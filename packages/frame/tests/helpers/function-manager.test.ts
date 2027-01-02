@@ -141,3 +141,25 @@ describe("FunctionManager send failure (V8)", () => {
     expect(manager.__pendingFunctionCalls.size).toBe(0);
   });
 });
+
+describe("a message that does not go out", () => {
+  const refusing = () => new FunctionManager((() => false) as never);
+
+  it("keeps none of the functions of a call", async () => {
+    const manager = refusing();
+    const remote = manager.deserialize({ __fn: "far", __meta: {} }) as (
+      ...args: unknown[]
+    ) => Promise<unknown>;
+    await expect(remote({ onDone: () => 1 })).rejects.toThrow("Failed to send");
+    expect(manager.__functionRegistry.size).toBe(0);
+    expect(manager.__trackedFunctions.size).toBe(0);
+  });
+
+  it("keeps none of the functions of an answer, and keeps the one that was called", async () => {
+    const manager = refusing();
+    const { serialized } = manager.serialize(() => ({ next: () => 1 }));
+    await manager.handleFunctionCall("call", (serialized as { __fn: string }).__fn, []);
+    expect(manager.__functionRegistry.size).toBe(1);
+    expect(manager.getTrackedFunctions()).toEqual([(serialized as { __fn: string }).__fn]);
+  });
+});
