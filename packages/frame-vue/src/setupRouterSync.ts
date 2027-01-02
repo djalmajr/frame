@@ -28,6 +28,10 @@ export interface RouterSyncOptions {
  * navigation that failed tells nothing and changes nothing. No count, no
  * timer.
  *
+ * What is told is the path, without the query and the hash, so a change of
+ * only those is not told. A host that sends the path back keeps the query of
+ * the page; a host that sends a query or a hash is followed there.
+ *
  * @param router - Vue Router instance
  * @returns Cleanup function that unsubscribes from the SDK and the router
  *
