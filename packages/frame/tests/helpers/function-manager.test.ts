@@ -155,6 +155,23 @@ describe("a message that does not go out", () => {
     expect(manager.__trackedFunctions.size).toBe(0);
   });
 
+  it("keeps none of the functions of a value that fails in the middle", () => {
+    const manager = refusing();
+    const real = crypto.randomUUID;
+    let made = 0;
+    crypto.randomUUID = (() => {
+      made += 1;
+      if (made > 1) throw new Error("no more ids");
+      return "first";
+    }) as never;
+    try {
+      expect(() => manager.serialize({ a: () => 1, b: () => 2 })).toThrow("no more ids");
+    } finally {
+      crypto.randomUUID = real;
+    }
+    expect(manager.__functionRegistry.size).toBe(0);
+  });
+
   it("keeps none of the functions of an answer, and keeps the one that was called", async () => {
     const manager = refusing();
     const { serialized } = manager.serialize(() => ({ next: () => 1 }));

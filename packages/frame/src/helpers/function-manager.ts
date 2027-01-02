@@ -95,15 +95,20 @@ export class FunctionManager {
   /** As `serialize`, with the ids of the functions that this message registers. */
   #serializeWithIds(value: unknown, options?: { transferBuffers?: boolean }) {
     const ids = new Set<string>();
-    const sent = serializeValue(value, this.#functionRegistry, ids, [], {
-      ...options,
-      limitWarn: !this.#registryLimitWarned,
-      onRegistryLimit: () => {
-        this.#registryLimitWarned = true;
-      },
-    });
-    for (const id of ids) this.#trackedFunctions.add(id);
-    return { ...sent, ids };
+    try {
+      const sent = serializeValue(value, this.#functionRegistry, ids, [], {
+        ...options,
+        limitWarn: !this.#registryLimitWarned,
+        onRegistryLimit: () => {
+          this.#registryLimitWarned = true;
+        },
+      });
+      for (const id of ids) this.#trackedFunctions.add(id);
+      return { ...sent, ids };
+    } catch (error) {
+      this.#releaseAll(ids);
+      throw error;
+    }
   }
 
   /** A message that did not go out: nobody on the other side can release these. */
