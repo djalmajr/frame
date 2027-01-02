@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Frame e2e host</title>
+    <style>
+      body { font: 14px sans-serif; margin: 16px; }
+      fieldset { margin-bottom: 12px; }
+      label { display: block; margin: 6px 0 2px; }
+      input, select { display: block; width: 320px; }
+      button { margin: 4px 6px 4px 0; }
+      pre { background: #f2f2f2; padding: 8px; max-height: 160px; overflow: auto; }
+      #slot-a, #slot-b { border: 1px solid #999; height: 220px; margin-bottom: 12px; }
+      #slot-b { display: none; }
+      #slot-b.show { display: block; }
+      z-frame { display: block; width: 100%; height: 100%; }
+    </style>
+  </head>
+  <body>
+    <h1>Frame e2e host</h1>
+    <p>Host page for a real <code>&lt;z-frame&gt;</code>. Set the address, mount the frame,
+      then use the buttons to change props, send events, and call functions in the guest page.
+      The lists below show what this page received.</p>
+
+    <fieldset>
+      <legend>Frame setup</legend>
+      <label for="src-input">Guest address (src). The guest runs on a second port, so it has another origin.</label>
+      <input id="src-input" data-testid="src-input" value="http://127.0.0.1:4322" />
+      <label for="pathname-input">Pathname, including any query for the guest, for example ?delay=3000</label>
+      <input id="pathname-input" data-testid="pathname-input" value="/guest.html" />
+      <label for="sandbox-input">Sandbox for the iframe</label>
+      <select id="sandbox-input" data-testid="sandbox-input">
+        <option value="allow-scripts allow-same-origin">allow-scripts allow-same-origin</option>
+        <option value="allow-scripts">allow-scripts only (no same-origin)</option>
+        <option value="allow-scripts allow-same-origin allow-forms allow-popups allow-modals">Full default sandbox</option>
+      </select>
+      <button type="button" id="mount" data-testid="mount">Mount the frame</button>
+      <button type="button" id="mount-second" data-testid="mount-second">Mount a second frame with the same page</button>
+      <button type="button" id="remove" data-testid="remove">Remove the frame from the page</button>
+      <button type="button" id="reattach" data-testid="reattach">Put the frame back</button>
+      <button type="button" id="move" data-testid="move">Move the frame to the second container</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Props</legend>
+      <label for="theme-input">Theme attribute (sent as an attribute)</label>
+      <input id="theme-input" data-testid="theme-input" value="light" />
+      <button type="button" id="set-attribute" data-testid="set-attribute">Set the theme attribute</button>
+      <label for="count-input">Count property (sent as a JavaScript property)</label>
+      <input id="count-input" data-testid="count-input" value="1" />
+      <button type="button" id="set-property" data-testid="set-property">Set the count property</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Events</legend>
+      <label for="event-name">Event name to send to the guest</label>
+      <input id="event-name" data-testid="event-name" value="from-host" />
+      <label for="event-data">Event data as JSON</label>
+      <input id="event-data" data-testid="event-data" value='{"hello":"world"}' />
+      <button type="button" id="emit" data-testid="emit">Send the event</button>
+      <button type="button" id="emit-callback" data-testid="emit-callback">Send an event with a function in the data</button>
+      <button type="button" id="emit-buffer" data-testid="emit-buffer">Send an event with an ArrayBuffer</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Functions in the guest</legend>
+      <label for="fn-name">Function name in the guest</label>
+      <input id="fn-name" data-testid="fn-name" value="echo" />
+      <label for="fn-args">Arguments as a JSON array</label>
+      <input id="fn-args" data-testid="fn-args" value='["hello"]' />
+      <button type="button" id="call-fn" data-testid="call-fn">Call the guest function</button>
+    </fieldset>
+
+    <p>Status: <span data-testid="status" id="status">loading</span></p>
+    <div id="slot-a"></div>
+    <div id="slot-b"></div>
+
+    <h2>What this page received from the guest</h2>
+    <pre data-testid="host-events" id="host-events">[]</pre>
+    <h2>Calls this page answered or made</h2>
+    <pre data-testid="host-calls" id="host-calls">[]</pre>
+    <h2>Errors</h2>
+    <pre data-testid="host-errors" id="host-errors">[]</pre>
+
+    <script type="module" src="/host.js"></script>
+  </body>
+</html>

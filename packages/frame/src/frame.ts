@@ -1,4 +1,4 @@
-import { MessageEvent } from "./constants";
+import { IFRAME_LOAD_TIMEOUT, MessageEvent, READY_TIMEOUT } from "./constants";
 import { FunctionManager } from "./helpers/function-manager";
 import { createLogger } from "./helpers/logger";
 import { validateMessage } from "./helpers/message-validators";
@@ -12,6 +12,16 @@ import type {
 } from "./types";
 
 const logger = createLogger("z-frame");
+
+interface InitAttempt {
+  /** Sent at the load event: the page that takes it had loaded. */
+  atLoad: boolean;
+  /** The functions in it. */
+  ids: Set<string>;
+  port: MessagePort;
+  /** What it carries: what is another value at READY goes after it. */
+  props: Record<string, unknown>;
+}
 
 /**
  * Web Component for embedding micro-frontend frames in iframes
@@ -89,6 +99,20 @@ export class Frame extends HTMLElement {
   #ready = false;
   #origin!: string;
   #port!: MessagePort;
+  // The page that is ready. It is usually ready BEFORE its load event (its script
+  // runs first, the images come later), so that load belongs to it. Another page
+  // is there when it loaded and a load comes again, or when a hello is not its own.
+  #pageLoaded = false;
+  #pageId?: string;
+  #readyAt = 0;
+  #loadTimer?: ReturnType<typeof setTimeout>;
+  #loadErrorHandler?: (event: Event) => void;
+  #loadHandler?: (event: Event) => void;
+  #readyTimer?: ReturnType<typeof setTimeout>;
+  #readyTimedOut = false;
+  // INITs not answered with READY, in the order they were sent. A page takes one
+  // of those sent after it came: the answer to a later one is of a later page.
+  #initAttempts = new Set<InitAttempt>();
 
   // Function call support
   #manager!: FunctionManager;
@@ -117,9 +141,9 @@ export class Frame extends HTMLElement {
     super();
 
     // Initialize function manager
-    this.#manager = new FunctionManager((message, transferables = []) => {
-      this._sendToIframe(message, transferables);
-    });
+    this.#manager = new FunctionManager((message, transferables = []) =>
+      this._sendToIframe(message, transferables),
+    );
   }
 
   /**
@@ -270,6 +294,7 @@ export class Frame extends HTMLElement {
   set __ready(value: boolean) {
     assertTestEnv();
     this.#ready = value;
+    this.#readyAt = Date.now();
   }
 
   /**
@@ -323,7 +348,8 @@ export class Frame extends HTMLElement {
       if (shouldRecreate) {
         logger.log(`${name} changed - recreating iframe`);
         this._cleanup();
-        this.#origin = new URL(this.src!).origin;
+        if (!this.src) return;
+        this.#origin = new URL(this.src).origin;
         this._initialize();
         return; // Don't send PROPS_UPDATE, new iframe gets INIT with all props
       }
@@ -341,13 +367,11 @@ export class Frame extends HTMLElement {
       return;
     }
 
-    // Handle dynamic attribute changes after frame is ready
-    // Send PROPS_UPDATE for attributes that should be synced to frameSDK.props
-    if (this.#ready) {
-      const getter = Frame.ATTR_GETTERS[name];
-      const value = getter ? getter(this, newValue) : newValue;
-      this._sendPropUpdate({ [name]: value });
-    }
+    // Sync the attribute to frameSDK.props: sent at once when ready,
+    // recorded while not ready so it reaches the page after READY.
+    const getter = Frame.ATTR_GETTERS[name];
+    const value = getter ? getter(this, newValue) : newValue;
+    this._sendPropUpdate({ [name]: value });
   }
 
   /**
@@ -365,7 +389,8 @@ export class Frame extends HTMLElement {
     // Defer initialization using microtask queue
     // This runs after property bindings but before the next frame
     queueMicrotask(() => {
-      // If src is set and not yet initialized, do it now
+      // If src is set and not yet initialized, do it now. On a move the
+      // disconnect already cleared #iframe, so this re-initializes.
       if (this.src && !this.#iframe) {
         try {
           this.#origin = new URL(this.src).origin;
@@ -392,26 +417,111 @@ export class Frame extends HTMLElement {
    * 5. Setup attribute observer
    */
   private _initialize(): void {
+    if (this.#iframe as unknown) return;
+    this.#readyTimedOut = false;
     this._setupIframe();
+
+    this.#loadHandler = () => this._onIframeLoad();
+    this.#iframe.addEventListener("load", this.#loadHandler);
+    this.#loadErrorHandler = () => {
+      this._clearTimers();
+      this._emit("error", {
+        message: "Failed to load iframe",
+        error: new Error("Iframe load failed"),
+      });
+    };
+    this.#iframe.addEventListener("error", this.#loadErrorHandler, { once: true });
+    this.#loadTimer = setTimeout(() => {
+      this.#loadTimer = undefined;
+      this._emit("error", {
+        message: `Iframe load timeout after 10s: ${this.src}`,
+        error: new Error(`Iframe load timeout after 10s: ${this.src}`),
+      });
+    }, IFRAME_LOAD_TIMEOUT);
 
     // Handshake robusto: além de enviar INIT quando o iframe dispara 'load'
     // (ótimo p/ children que registram cedo — SPAs client-side), reenviamos INIT
     // sempre que o child anuncia prontidão via CHILD_HELLO. Isso cobre children
     // que registram o listener tarde (SSR/code-split) e perderiam o INIT do 'load'.
+    // Depois do ready, um hello de outra página (recarga, redirecionamento) começa
+    // uma conversa nova; um da própria página, ainda em voo, é ignorado.
     this.#helloHandler = (event: MessageEvent) => {
       if (event.source !== this.#iframe?.contentWindow) return;
-      if ((event.data as { type?: string } | null)?.type === MessageEvent.CHILD_HELLO) {
-        this._sendInit();
+      if (!event.data || typeof event.data !== "object") return;
+      const { page, type } = event.data as { page?: string; type?: string };
+      if (type !== MessageEvent.CHILD_HELLO) return;
+      if (this.#ready && this._isAnotherPage(page)) {
+        this._resetForNewPage();
       }
+      this._sendInit();
     };
     window.addEventListener("message", this.#helloHandler);
 
-    void this._waitForIframeLoad().then(
-      () => this._sendInit(),
-      () => undefined, // erro/timeout já logado e emitido em _waitForIframeLoad
-    );
-
     this._setupAttributeObserver();
+  }
+
+  /**
+   * Whether a hello that comes while a page is ready is of another page. The
+   * SDK up to 1.3.0 gives no id: it repeats its hello until the INIT comes, so
+   * one that is still coming half a second after READY is not of the page
+   * that answered.
+   */
+  private _isAnotherPage(page?: string): boolean {
+    if (this.#pageId || page) return page !== this.#pageId;
+    return Date.now() - this.#readyAt > 500;
+  }
+
+  private _onIframeLoad(): void {
+    if (!this.#iframe) return;
+    if (this.#loadTimer) {
+      clearTimeout(this.#loadTimer);
+      this.#loadTimer = undefined;
+    }
+    if (this.#ready && !this.#pageLoaded) {
+      this.#pageLoaded = true;
+      return;
+    }
+    // The page that is ready had loaded before: this load is of another one.
+    if (this.#ready) this._resetForNewPage();
+    this._armReadyTimeout();
+    this._sendInit(true);
+  }
+
+  private _armReadyTimeout(): void {
+    if (this.#readyTimer) clearTimeout(this.#readyTimer);
+    this.#readyTimedOut = false;
+    this.#readyTimer = setTimeout(() => {
+      this.#readyTimer = undefined;
+      if (this.#ready || this.#readyTimedOut) return;
+      this.#readyTimedOut = true;
+      const message = `Frame did not become ready within 10s: ${this.src}`;
+      this._emit("error", { message, error: new Error(message) });
+    }, READY_TIMEOUT);
+  }
+
+  private _clearTimers(): void {
+    if (this.#loadTimer) {
+      clearTimeout(this.#loadTimer);
+      this.#loadTimer = undefined;
+    }
+    if (this.#readyTimer) {
+      clearTimeout(this.#readyTimer);
+      this.#readyTimer = undefined;
+    }
+  }
+
+  // Another page is in the iframe: the conversation of the one that was ready
+  // ends, and the attributes and properties of the element go in the next INIT.
+  private _resetForNewPage(): void {
+    this.#ready = false;
+    this.#pageId = undefined;
+    this.#port.onmessage = null;
+    this.#port.close();
+    this.#port = undefined as never;
+    // Pending calls fail at once. The functions of an INIT that the other page
+    // may have taken stay; the next INIT registers them again.
+    this.#manager.cleanup(new Set([...this.#initAttempts].flatMap(({ ids }) => [...ids])));
+    this._registeredFunctions.clear();
   }
 
   /** Cria e anexa o iframe (sem o canal — o canal é criado a cada _sendInit). */
@@ -431,42 +541,6 @@ export class Frame extends HTMLElement {
     if (this.allow) this.#iframe.setAttribute("allow", this.allow);
 
     this.appendChild(this.#iframe);
-  }
-
-  /**
-   * Wait for iframe to load with timeout and error handling
-   *
-   * @throws Error if iframe fails to load or timeout occurs
-   */
-  private _waitForIframeLoad(): Promise<void> {
-    return new Promise<void>((resolve, reject) => {
-      const timeoutId = setTimeout(() => {
-        cleanup();
-        reject(new Error(`Iframe load timeout after 10s: ${this.src}`));
-      }, 10000);
-
-      const handler = (event: Event) => {
-        cleanup();
-        if (event.type === "error") {
-          reject(new Error(`Failed to load iframe: ${this.src}`));
-        } else {
-          resolve();
-        }
-      };
-
-      const cleanup = () => {
-        clearTimeout(timeoutId);
-        this.#iframe.removeEventListener("load", handler);
-        this.#iframe.removeEventListener("error", handler);
-      };
-
-      this.#iframe.addEventListener("load", handler, { once: true });
-      this.#iframe.addEventListener("error", handler, { once: true });
-    }).catch((error) => {
-      logger.error("Iframe initialization failed:", error);
-      this._emit("error", { message: "Iframe load failed", error });
-      throw error;
-    });
   }
 
   /**
@@ -512,24 +586,32 @@ export class Frame extends HTMLElement {
    * @param props - Props to serialize and send
    * @throws Error if contentWindow is not accessible
    */
-  private _sendInit(): void {
+  private _sendInit(atLoad = false): void {
     // Só antes do ready; depois disso o canal adotado já está estabelecido.
+    // Uma página nova zera o ready em _resetForNewPage e volta a receber INIT.
     if (this.#ready || !this.#iframe) return;
     const contentWindow = this.#iframe.contentWindow;
     if (!contentWindow) return;
 
     const props = this._collectAllProps();
-    const { serialized, transferables } = this.#manager.serialize(props);
+    const { ids, serialized, transferables } = this.#manager.serialize(props, {
+      transferBuffers: false,
+    });
 
     // Canal novo a cada envio (load + hello). O child processa apenas o 1º INIT
-    // que recebe e responde READY naquela porta; adotamos essa porta abaixo. As
-    // demais portas ficam ociosas e são coletadas.
+    // que recebe e responde READY naquela porta; adotamos essa porta abaixo.
     const channel = new MessageChannel();
+    const attempt: InitAttempt = { atLoad, ids, port: channel.port1, props };
+    this.#initAttempts.add(attempt);
     channel.port1.onmessage = (event) => {
       try {
-        if ((event.data as { type?: string } | null)?.type === MessageEvent.READY && !this.#ready) {
-          this.#port = channel.port1;
+        const data = event.data as { loaded?: boolean; page?: string; type?: string } | null;
+        if (data?.type === MessageEvent.READY) {
+          if (this.#port !== channel.port1) this._adopt(attempt, data);
+          return;
         }
+        // Só a porta adotada fala com o host depois do READY.
+        if (this.#port !== channel.port1) return;
         this._handleMessageFromIframe(event.data);
       } catch (error) {
         logger.error("Error handling message from iframe:", error);
@@ -547,6 +629,48 @@ export class Frame extends HTMLElement {
     );
   }
 
+  /** The page that took this INIT is ready: the conversation is on its port. */
+  private _adopt(attempt: InitAttempt, data: { loaded?: boolean; page?: string }): void {
+    // A page that reloads twice: the one in the middle had answered first.
+    if (this.#ready) this._resetForNewPage();
+    for (const other of this.#initAttempts) {
+      if (other === attempt) break;
+      this._dropAttempt(other);
+    }
+    this.#initAttempts.delete(attempt);
+    this.#port = attempt.port;
+    this.#pageId = data.page;
+    // The SDK up to 1.3.0 does not say it.
+    this.#pageLoaded = data.loaded ?? attempt.atLoad;
+    if (this.#readyTimer) {
+      clearTimeout(this.#readyTimer);
+      this.#readyTimer = undefined;
+    }
+    this.#ready = true;
+    this.#readyAt = Date.now();
+    this._sendChangesSince(attempt.props);
+    this._dispatchLocalEvent("ready");
+  }
+
+  private _dropAttempt(attempt: InitAttempt): void {
+    attempt.port.onmessage = null;
+    attempt.port.close();
+    this.#manager.releaseAll(attempt.ids);
+    this.#initAttempts.delete(attempt);
+  }
+
+  /** Sends what has another value now than in the INIT that the page took. */
+  private _sendChangesSince(sent: Record<string, unknown>): void {
+    const now = this._collectAllProps();
+    const updates: Record<string, unknown> = {};
+    for (const key of new Set([...Object.keys(sent), ...Object.keys(now)])) {
+      if (now[key] === sent[key]) continue;
+      // As the update of an attribute that is taken out.
+      updates[key] = key in now || this._propValues.has(key) ? now[key] : null;
+    }
+    if (Object.keys(updates).length > 0) this._sendPropUpdate(updates);
+  }
+
   /**
    * Send prop updates to child iframe
    *
@@ -555,9 +679,12 @@ export class Frame extends HTMLElement {
    * @param updates - Object with prop keys and new values
    */
   _sendPropUpdate(updates: Record<string, unknown>): void {
-    if (!this.#ready) return;
+    // Before READY: what changed since the INIT goes right after it.
+    if (!this.#ready || !this.#port) return;
 
-    const { serialized, transferables } = this.#manager.serialize(updates);
+    const { serialized, transferables } = this.#manager.serialize(updates, {
+      transferBuffers: false,
+    });
 
     this._sendToIframe(
       {
@@ -575,6 +702,7 @@ export class Frame extends HTMLElement {
    * Skips observedAttributes as they're handled by attributeChangedCallback.
    */
   private _setupAttributeObserver(): void {
+    this.#observer?.disconnect();
     // Convert to Set for O(1) lookup performance
     const observedAttrsSet = new Set(Frame.observedAttributes);
 
@@ -583,16 +711,7 @@ export class Frame extends HTMLElement {
         const attrName = mutation.attributeName;
         // Skip observed attributes (handled by attributeChangedCallback)
         if (attrName && !observedAttrsSet.has(attrName)) {
-          const value = this.getAttribute(attrName);
-          const { serialized, transferables } = this.#manager.serialize(value);
-
-          this._sendToIframe(
-            {
-              type: MessageEvent.PROPS_UPDATE,
-              payload: { [attrName]: serialized },
-            },
-            transferables,
-          );
+          this._sendPropUpdate({ [attrName]: this.getAttribute(attrName) });
         }
       });
     });
@@ -611,6 +730,11 @@ export class Frame extends HTMLElement {
 
     switch (type) {
       case MessageEvent.READY:
+        if (this.#ready) break;
+        if (this.#readyTimer) {
+          clearTimeout(this.#readyTimer);
+          this.#readyTimer = undefined;
+        }
         this.#ready = true;
         this._dispatchLocalEvent("ready");
         break;
@@ -816,6 +940,7 @@ export class Frame extends HTMLElement {
    * Internal cleanup method called on disconnect or error
    */
   private _cleanup(): void {
+    this._clearTimers();
     this.#observer?.disconnect();
     this.#observer = undefined;
 
@@ -829,25 +954,38 @@ export class Frame extends HTMLElement {
     }
 
     // Clean up port and handlers
+    for (const attempt of this.#initAttempts) this._dropAttempt(attempt);
     if (this.#port) {
       this.#port.onmessage = null;
       this.#port.close();
+      this.#port = undefined as never;
     }
     if (this.#helloHandler) {
       window.removeEventListener("message", this.#helloHandler);
       this.#helloHandler = undefined;
     }
+    if (this.#iframe) {
+      if (typeof this.#iframe.removeEventListener === "function") {
+        if (this.#loadHandler) this.#iframe.removeEventListener("load", this.#loadHandler);
+        if (this.#loadErrorHandler) {
+          this.#iframe.removeEventListener("error", this.#loadErrorHandler);
+        }
+      }
+      this.#loadHandler = undefined;
+      this.#loadErrorHandler = undefined;
+    }
 
-    // Clean up remaining resources
+    // Clean up remaining resources. Attributes and properties survive:
+    // the next INIT carries them, including what was set while out.
     this.#manager?.cleanup();
-    this._dynamicMethods?.clear();
-    this._propValues?.clear();
-    this._definedProps?.clear();
     this._registeredFunctions?.clear();
     this.#iframe?.remove();
+    this.#iframe = undefined as never;
 
     // Reset ready state
     this.#ready = false;
+    this.#pageLoaded = false;
+    this.#pageId = undefined;
   }
 
   /**

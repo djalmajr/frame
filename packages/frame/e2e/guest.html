@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Frame e2e guest</title>
+    <style>
+      body { font: 14px sans-serif; margin: 16px; }
+      button, a.button { display: block; margin: 6px 0; }
+      pre { background: #f2f2f2; padding: 8px; max-height: 120px; overflow: auto; }
+    </style>
+  </head>
+  <body>
+    <h1>Frame e2e guest</h1>
+    <p>This page runs inside the iframe. It uses the Frame SDK and shows what the host sent it.
+      Add <code>?delay=3000</code> to take three seconds to initialize, or
+      <code>?expectedOrigin=...</code> to require the host origin.</p>
+    <p>Status: <span data-testid="guest-status" id="guest-status">initializing</span></p>
+
+    <button type="button" id="emit-hello" data-testid="emit-hello">Emit a hello event to the host</button>
+    <button type="button" id="emit-callback" data-testid="emit-callback">Emit an event with a function in the data</button>
+    <button type="button" id="emit-buffer" data-testid="emit-buffer">Emit an event with an ArrayBuffer</button>
+    <button type="button" id="call-on-save" data-testid="call-on-save">Call the host onSave function</button>
+    <button type="button" id="call-host-echo" data-testid="call-host-echo">Call the host hostEcho function</button>
+    <button type="button" id="call-host-fail" data-testid="call-host-fail">Call the host hostFail function (it throws)</button>
+    <button type="button" id="unregister-echo" data-testid="unregister-echo">Unregister the echo function</button>
+    <button type="button" id="reload" data-testid="reload">Reload this page</button>
+    <a data-testid="guest-mailto" href="mailto:someone@example.test?subject=Hello">Email the host</a>
+    <a data-testid="guest-download" href="data:text/plain,hello-download" download="note.txt">Download a note</a>
+
+    <h2>Props received from the host</h2>
+    <pre data-testid="guest-props" id="guest-props">{}</pre>
+    <h2>Prop changes seen by watch</h2>
+    <pre data-testid="guest-watch" id="guest-watch">[]</pre>
+    <h2>Events received from the host</h2>
+    <pre data-testid="guest-events" id="guest-events">[]</pre>
+    <h2>Calls this page made to the host</h2>
+    <pre data-testid="guest-calls" id="guest-calls">[]</pre>
+    <h2>Callback results</h2>
+    <pre data-testid="guest-callback-results" id="guest-callback-results">[]</pre>
+
+    <script type="module" src="/guest.js"></script>
+  </body>
+</html>

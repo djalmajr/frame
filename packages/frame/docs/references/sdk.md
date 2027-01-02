@@ -151,7 +151,7 @@ frame.addEventListener('unregister', (event) => {
 * **Type validation**: Throws `TypeError` if non-function values provided
 * **Built-in cleanup**: Returns function to unregister
 * **Standard convention**: Always uses `'register'` event
-* **Automatic cleanup**: Cleanup also happens on `beforeunload` (when frame closes)
+* **Automatic cleanup**: Cleanup also happens on `pagehide` (when the page really goes away; `beforeunload` also fires for navigations that do not happen)
 
 > [!NOTE]
 > Cleanup is automatic when the frame unloads, so calling the unregister function is optional unless you need to unregister before unmounting.

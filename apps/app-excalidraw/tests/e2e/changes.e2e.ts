@@ -18,7 +18,9 @@ const saves = (browser: Browser) =>
       shapes: scene.elements.map(({ id, x }) => ({ id, x })),
     }))`,
   );
-const rawSaves = (browser: Browser) => browser.evaluate(`window.__host.saves`);
+// Fields that are `undefined` arrive as they are, and only JSON leaves the page.
+const rawSaves = (browser: Browser) =>
+  browser.evaluate(`JSON.parse(JSON.stringify(window.__host.saves))`);
 const DRAWING = `(document.querySelector("z-frame").shadowRoot ?? document).querySelector("iframe") ?? document.querySelector("iframe")`;
 
 describe("the drawing tells every change of the person", () => {

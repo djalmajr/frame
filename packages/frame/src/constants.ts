@@ -52,6 +52,12 @@ export const FUNCTION_REGISTRY_MAX_SIZE = 1_000;
 export const IFRAME_LOAD_TIMEOUT = 10_000;
 
 /**
+ * Timeout for a page to answer READY after the iframe loads
+ * Emitted once as an `error` event; the page may still become ready later
+ */
+export const READY_TIMEOUT = 10_000;
+
+/**
  * Default initialization timeout in milliseconds
  * Prevents indefinite waiting if INIT message is not received
  */

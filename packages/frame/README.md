@@ -184,6 +184,39 @@ element.theme = 'dark'
 5. **Hot reload ready** - Dynamic attribute updates without page reload
 6. **Minimal overhead** - Lightweight Web Component, no heavy dependencies
 
+## E2E and playground
+
+The `e2e/` folder holds small host and guest pages that use the package as
+published (`dist`), served on two ports so the guest has another origin. The
+pages are a playground as well: each control says what it does, and the lists
+show what each side received.
+
+```bash
+bun run playground   # host on http://127.0.0.1:4321, guest on http://127.0.0.1:4322
+bun run test:e2e    # the browser tests in tests/e2e
+```
+
+## Lifecycle notes
+
+* If the iframe loads but the page never answers `__READY__`, the host
+  emits an `error` event once, 10 seconds after the load, saying the
+  frame did not become ready. The page can still open later: a `ready`
+  event follows as usual, and no error is raised for an element that
+  left the document before the timeout.
+* A reload, a move, or leaving and returning reopens the conversation
+  with the current attributes and properties. A change of `src`,
+  `sandbox`, or `allow` creates a new iframe with the same values.
+* Changes made before `__READY__` are sent after the `__INIT__` the
+  page took, so a value already in that `__INIT__` is not sent again.
+* On the page, `emit`, `register`, and `on` before `initialize()`
+  do not throw: emits and registrations are queued until the port is
+  adopted, and `on` keeps its handler for events that arrive later.
+  An `initialize()` that was refused (wrong origin, missing port,
+  timeout) can be called again.
+* The page cleans up on `pagehide`, not `beforeunload`, so a
+  navigation that does not happen (such as a `mailto:` link) keeps
+  the conversation alive.
+
 ## Browser Support
 
 * Chrome/Edge 89+

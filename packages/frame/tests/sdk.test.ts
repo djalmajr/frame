@@ -120,6 +120,86 @@ describe("FrameSDK", () => {
       expect(sdk.isInitialized).toBe(true);
     });
 
+    it("should ignore messages with no data and still initialize", async () => {
+      const initPromise = sdk.initialize();
+      expect(() =>
+        window.dispatchEvent(
+          new MessageEvent("message", { data: null, origin: PARENT_ORIGIN } as any),
+        ),
+      ).not.toThrow();
+      expect(() =>
+        window.dispatchEvent(
+          new MessageEvent("message", { data: "hello", origin: PARENT_ORIGIN } as any),
+        ),
+      ).not.toThrow();
+      dispatchInit({ theme: "dark" });
+      await initPromise;
+      expect(sdk.props.theme).toBe("dark");
+    });
+
+    it("should let a refused initialize (origin mismatch) be called again", async () => {
+      const first = sdk.initialize("https://expected.example.com");
+      dispatchInit({}, "http://evil.example.com");
+      await expect(first).rejects.toThrow("Origin mismatch");
+      expect(sdk.isInitialized).toBe(false);
+
+      const second = sdk.initialize("https://expected.example.com");
+      dispatchInit({ theme: "dark" }, "https://expected.example.com");
+      await second;
+      expect(sdk.isInitialized).toBe(true);
+      expect(sdk.props.theme).toBe("dark");
+    });
+
+    it("should let an initialize refused for a missing port be called again", async () => {
+      const first = sdk.initialize();
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: { type: MessageType.INIT, payload: {} },
+          origin: PARENT_ORIGIN,
+        } as any),
+      );
+      await expect(first).rejects.toThrow("No MessagePort received in INIT message");
+      expect(sdk.isInitialized).toBe(false);
+
+      const second = sdk.initialize();
+      dispatchInit({ theme: "dark" });
+      await second;
+      expect(sdk.isInitialized).toBe(true);
+      expect(sdk.props.theme).toBe("dark");
+    });
+
+    it("should not throw for emit, register and on before initialize, and deliver them after", async () => {
+      const handler = mock(() => {});
+      expect(() => sdk.on("early", handler)).not.toThrow();
+      expect(() => sdk.emit("early-event", { value: 1 })).not.toThrow();
+      expect(() =>
+        sdk.register(
+          "earlyFn",
+          mock(() => "ok"),
+        ),
+      ).not.toThrow();
+
+      const { sent } = await initializeSdk();
+
+      const emitCall = sent.find(
+        (item) =>
+          item.message.type === MessageType.CUSTOM_EVENT &&
+          item.message.payload.name === "early-event",
+      );
+      expect(emitCall).toBeDefined();
+      expect(emitCall!.message.payload.data).toEqual({ value: 1 });
+      const registerCall = sent.find(
+        (item) =>
+          item.message.type === MessageType.CUSTOM_EVENT &&
+          item.message.payload.name === "register",
+      );
+      expect(registerCall).toBeDefined();
+      expect(registerCall!.message.payload.data.earlyFn).toHaveProperty("__fn");
+
+      deliver({ type: MessageType.EVENT, name: "early", data: { value: 2 } });
+      expect(handler).toHaveBeenCalledWith({ value: 2 });
+    });
+
     it("should resolve immediately on duplicate initialize()", async () => {
       await initializeSdk();
       await sdk.initialize(); // must not hang waiting for a second INIT
@@ -341,6 +421,22 @@ describe("FrameSDK", () => {
       deliver({ type: MessageType.EVENT, name: "custom-event", data: { value: 42 } });
 
       expect(handler).toHaveBeenCalledWith({ value: 42 });
+    });
+
+    it("should deserialize a function token in EVENT data", () => {
+      const handler = mock(() => {});
+      sdk.on("with-callback", handler);
+
+      deliver({
+        type: MessageType.EVENT,
+        name: "with-callback",
+        data: { callback: { __fn: "fn-1", __meta: { name: "cb" } } },
+      });
+
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect(typeof (handler.mock.calls[0]?.[0] as { callback: unknown }).callback).toBe(
+        "function",
+      );
     });
 
     it("should remove event listener with off()", () => {
@@ -636,7 +732,7 @@ describe("FrameSDK", () => {
   });
 
   describe("cleanup", () => {
-    it("should release tracked functions on beforeunload", async () => {
+    it("should release tracked functions on pagehide, not beforeunload", async () => {
       const { sent } = await initializeSdk();
 
       sdk.register(
@@ -650,13 +746,88 @@ describe("FrameSDK", () => {
       );
       const fnId = registerCall!.message.payload.data.refresh.__fn;
 
+      // A navigation that does not happen (mailto:) fires beforeunload
+      // but not pagehide: the conversation must survive it.
       window.dispatchEvent(new Event("beforeunload"));
+      expect(
+        sent.find((item) => item.message.type === MessageType.FUNCTION_RELEASE_BATCH),
+      ).toBeUndefined();
+
+      window.dispatchEvent(new Event("pagehide"));
 
       const releaseCall = sent.find(
         (item) => item.message.type === MessageType.FUNCTION_RELEASE_BATCH,
       );
       expect(releaseCall).toBeDefined();
       expect(releaseCall!.message.fnIds).toContain(fnId);
+    });
+
+    it("goes on in a page that is kept to be shown again", async () => {
+      const { sent } = await initializeSdk();
+      window.dispatchEvent(Object.assign(new Event("pagehide"), { persisted: true }));
+      sdk.emit("still-here");
+      expect(sent.at(-1)?.message.payload.name).toBe("still-here");
+    });
+
+    it("sends what came before initialize in the order it was asked, without what was taken back", async () => {
+      sdk.register("first", () => 1);
+      sdk.emit("loaded");
+      const takeBack = sdk.register("never", () => 2);
+      takeBack();
+      const late = sdk.register("late", () => 3);
+      const { sent } = await initializeSdk();
+      late();
+      expect(
+        sent
+          .filter((item) => item.message.type === MessageType.CUSTOM_EVENT)
+          .map(({ message: { payload } }) => [payload.name, Object.keys(payload.data ?? {})]),
+      ).toEqual([
+        ["register", ["first"]],
+        ["loaded", []],
+        ["register", ["late"]],
+        ["unregister", ["functions"]],
+      ]);
+    });
+
+    it("ends an initialize that still waits, and the next one is on its own", async () => {
+      const first = sdk.initialize();
+      sdk.cleanup();
+      const { sent } = await initializeSdk();
+      await expect(first).rejects.toThrow("cleanup() came before");
+      expect(sdk.isInitialized).toBe(true);
+      expect(sent.filter((item) => item.message.type === MessageType.READY)).toHaveLength(1);
+    });
+
+    it("opens on plain HTTP, where the browser has no randomUUID", async () => {
+      const { randomUUID } = crypto;
+      (crypto as { randomUUID?: unknown }).randomUUID = undefined;
+      try {
+        sdk.cleanup();
+        const { sent } = await initializeSdk();
+        sdk.register("save", () => 1);
+        const ready = sent.find((item) => item.message.type === MessageType.READY);
+        expect(ready?.message.page).toMatch(/^[0-9a-f]{32}$/);
+        expect(sent.at(-1)?.message.payload.data.save.__fn).toMatch(/^[0-9a-f]{32}$/);
+      } finally {
+        crypto.randomUUID = randomUUID;
+      }
+    });
+
+    it("is another page for the host after a cleanup", async () => {
+      const page = (sent: any[]) =>
+        sent.find((item) => item.message.type === MessageType.READY)?.message.page;
+      const before = page((await initializeSdk()).sent);
+      sdk.cleanup();
+      const after = page((await initializeSdk()).sent);
+      expect(before).toBeTypeOf("string");
+      expect(after).toBeTypeOf("string");
+      expect(after).not.toBe(before);
+    });
+
+    it("says hello and ready with one id for the page", async () => {
+      const { sent } = await initializeSdk();
+      const ready = sent.find((item) => item.message.type === MessageType.READY);
+      expect(ready?.message.page).toBeTypeOf("string");
     });
 
     it("should clear listeners and watchers on cleanup", async () => {

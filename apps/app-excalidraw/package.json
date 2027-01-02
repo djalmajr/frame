@@ -10,7 +10,8 @@
 		"lint:format": "bun biome check --write",
 		"lint:types": "bun tsc --noEmit",
 		"preview": "vite preview",
-		"test": "bun test"
+		"test": "bun test",
+		"explore": "e2e explore --config e2e.explore.config.ts"
 	},
 	"dependencies": {
 		"@excalidraw/excalidraw": "^0.18.1",
@@ -20,6 +21,7 @@
 		"react-dom": "^18.3.1"
 	},
 	"devDependencies": {
+		"@ai-sdk/openai-compatible": "3.0.106",
 		"@anomaly/tear": "^0.3.1",
 		"@e2e-dev/web": "0.17.2",
 		"@types/react": "^18.3.18",
