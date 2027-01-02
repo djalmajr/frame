@@ -49,20 +49,31 @@ export interface RouterSyncOptions {
  * ```
  */
 export function setupRouterSync(router: Router, _options: RouterSyncOptions = {}): () => void {
-  // The last path the host sent and the router has not settled on yet.
-  let awaitedPath: string | undefined;
+  // The last path the host sent, until the router ends that navigation. An
+  // object, because the host can send the same path again meanwhile.
+  let awaited: { path: string } | undefined;
   let lastEmittedPath = router.currentRoute.value.path;
-
-  const normalize = (pathname: string): string =>
-    pathname.startsWith("/") ? pathname : `/${pathname}`;
 
   const followParentPath = (pathname: unknown) => {
     if (typeof pathname !== "string" || !pathname) return;
-    const path = normalize(pathname);
-    // Already on this path: nothing to do, and nothing to emit.
-    if (router.currentRoute.value.path === path) return;
-    awaitedPath = path;
-    void router.replace(path);
+    // The router keeps the query and the hash apart from the path.
+    const target = router.resolve(pathname.startsWith("/") ? pathname : `/${pathname}`);
+    const current = router.currentRoute.value;
+    // A host that sends only the path says nothing about the query of the
+    // page: it stays.
+    const isThere =
+      target.fullPath === target.path
+        ? current.path === target.path
+        : current.fullPath === target.fullPath;
+    // While another path of the host is on its way, this one takes its place.
+    if (isThere && !awaited) return;
+    const mine = { path: target.path };
+    awaited = mine;
+    const settle = () => {
+      if (awaited === mine) awaited = undefined;
+    };
+    // Ended, refused, cancelled or failed: it is not waited for any more.
+    router.replace(target.fullPath).then(settle, settle);
   };
 
   // Subscribing stores the handler before initialize() resolves, so a
@@ -76,23 +87,15 @@ export function setupRouterSync(router: Router, _options: RouterSyncOptions = {}
   followParentPath(frameSDK.props?.pathname);
 
   const unregisterRouterHook = router.afterEach((to, from, failure) => {
-    // A failed navigation tells nothing and changes nothing: the page did
-    // not move. Only a failure of the awaited host navigation settles it.
-    if (failure) {
-      if (to.path === awaitedPath) awaitedPath = undefined;
-      return;
-    }
+    // A failed navigation tells nothing: the page did not move.
+    if (failure) return;
     // The first navigation: the one that starts from START_LOCATION.
     if (from === START_LOCATION) {
       lastEmittedPath = to.path;
       return;
     }
     // The navigation the host asked for, including a redirect it led to.
-    if (
-      awaitedPath !== undefined &&
-      (to.path === awaitedPath || to.redirectedFrom?.path === awaitedPath)
-    ) {
-      awaitedPath = undefined;
+    if (awaited && (to.path === awaited.path || to.redirectedFrom?.path === awaited.path)) {
       lastEmittedPath = to.path;
       return;
     }

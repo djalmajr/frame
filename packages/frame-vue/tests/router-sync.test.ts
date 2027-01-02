@@ -21,6 +21,7 @@ let captured: WatchHandler | undefined;
 let unsubscribed = false;
 let emitted: { name: string; data?: unknown }[] = [];
 let deferredGuards = new Map<string, ReturnType<typeof deferred>>();
+let entered: string[] = [];
 
 const originalWatch = frameSDK.watch.bind(frameSDK);
 const originalEmit = frameSDK.emit.bind(frameSDK);
@@ -64,6 +65,7 @@ const startApp = (router: ReturnType<typeof makeRouter>) => {
 
 const installGuard = (router: ReturnType<typeof makeRouter>) => {
   router.beforeEach((to) => {
+    entered.push(to.path);
     const pending = deferredGuards.get(to.path);
     if (pending) return pending.promise;
     if (to.path === "/refused") return false;
@@ -77,6 +79,7 @@ beforeEach(() => {
   unsubscribed = false;
   emitted = [];
   deferredGuards = new Map();
+  entered = [];
   (frameSDK as unknown as Record<string, unknown>).watch = (handler: WatchHandler) => {
     captured = handler;
     return () => {
@@ -147,6 +150,10 @@ describe("setupRouterSync", () => {
     startApp(router);
     await router.isReady();
     sendPathname("/slow");
+    // The guard of /slow has to be open: before it, the router cancels
+    // /slow first, and the order is another one.
+    await settle();
+    expect(entered).toContain("/slow");
     await router.push("/person").catch(() => undefined);
     slow.resolve(true);
     await settle();
@@ -201,6 +208,89 @@ describe("setupRouterSync", () => {
     expect(emitted).toEqual([
       { name: "navigate", data: { path: "/settings", replace: false, state: {} } },
     ]);
+  });
+
+  const told = (path: string) => ({
+    name: "navigate",
+    data: { path, replace: false, state: {} },
+  });
+  const open = async () => {
+    const router = makeRouter();
+    installGuard(router);
+    setupRouterSync(router);
+    startApp(router);
+    await router.isReady();
+    return router;
+  };
+
+  test("a host path with a query and a hash is followed, and not told back", async () => {
+    const router = await open();
+    sendPathname("/about?tab=1#top");
+    await settle();
+    expect(router.currentRoute.value.fullPath).toBe("/about?tab=1#top");
+    sendPathname("/about?tab=2");
+    await settle();
+    expect(router.currentRoute.value.fullPath).toBe("/about?tab=2");
+    expect(emitted).toEqual([]);
+    await router.push("/settings");
+    expect(emitted).toEqual([told("/settings")]);
+  });
+
+  test("the host sends back the path of the person, and the query of the page stays", async () => {
+    const router = await open();
+    await router.push("/about?tab=1");
+    expect(emitted).toEqual([told("/about")]);
+    sendPathname("/about");
+    await settle();
+    expect(router.currentRoute.value.fullPath).toBe("/about?tab=1");
+    expect(emitted).toEqual([told("/about")]);
+  });
+
+  test("the host goes to a slow path and comes back: the page stays where the host is", async () => {
+    const router = await open();
+    const slow = deferred();
+    deferredGuards.set("/slow", slow);
+    sendPathname("/slow");
+    await settle();
+    expect(entered).toContain("/slow");
+    sendPathname("/");
+    slow.resolve(true);
+    await settle();
+    expect(router.currentRoute.value.path).toBe("/");
+    expect(emitted).toEqual([]);
+  });
+
+  test("the host sends a path, another, and the first again: none is told back", async () => {
+    const router = await open();
+    const slow = deferred();
+    deferredGuards.set("/slow", slow);
+    sendPathname("/slow");
+    await settle();
+    sendPathname("/second");
+    sendPathname("/slow");
+    slow.resolve(true);
+    await settle();
+    expect(router.currentRoute.value.path).toBe("/slow");
+    expect(emitted).toEqual([]);
+  });
+
+  test("a redirect of the host that is refused is forgotten: the same way of the person is told", async () => {
+    const router = makeRouter();
+    let isOpen = false;
+    router.beforeEach((to) => {
+      if (to.path === "/blocked") return "/about";
+      return to.path !== "/about" || isOpen;
+    });
+    setupRouterSync(router);
+    startApp(router);
+    await router.isReady();
+    sendPathname("/blocked");
+    await settle();
+    expect(router.currentRoute.value.path).toBe("/");
+    isOpen = true;
+    await router.push("/blocked");
+    expect(router.currentRoute.value.path).toBe("/about");
+    expect(emitted).toEqual([told("/about")]);
   });
 
   test("cleanup unsubscribes from the SDK and from the router", async () => {
