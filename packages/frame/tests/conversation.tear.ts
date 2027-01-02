@@ -64,7 +64,7 @@ interface CallRecord {
   dir: "child" | "parent";
   name: string;
   arg: string;
-  expected: { kind: "ok"; value: unknown } | { kind: "error"; message: string };
+  expected: { kind: "ok"; value: unknown } | { kind: "error"; message: string; or?: string };
   status: "pending" | "settled";
   actual: { kind: "ok"; value: unknown } | { kind: "error"; message: string } | null;
 }
@@ -308,6 +308,17 @@ function makeSlot(_rig: Rig, index: number): Slot {
 }
 
 const PAGE_KEY = Symbol.for("@zomme/frame/page");
+
+/**
+ * The page left with the calls it did not answer: each ends when the host
+ * sees the next page, or at its time limit when no page with the SDK comes.
+ */
+function pageLeft(slot: Slot): void {
+  for (const call of slot.calls) {
+    if (call.status === "pending" && call.expected.kind === "error")
+      call.expected.or = "FunctionManager destroyed";
+  }
+}
 
 let removeFromWindow: typeof window.removeEventListener | undefined;
 
@@ -766,6 +777,7 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
         }
         slot.pendingInits = [];
         slot.pageLoaded = false;
+        pageLeft(slot);
         slot.oldPage = act.op === "pageReload" && act.old;
         if (act.op === "pageReload") startPage(rig, slot);
         await flush(rig);
@@ -774,6 +786,7 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
       case "srcChange": {
         if (!slot || act.src === slot.lastSrc) return;
         slot.srcChanged = true;
+        pageLeft(slot);
         slot.sdkLive = false;
         slot.ready = false;
         slot.readyEpoch = -1;
@@ -1289,7 +1302,9 @@ export default test<Act, null, { conv: typeof conv }>({
           );
         } else {
           assert(
-            call.actual?.kind === "error" && call.actual.message.includes(call.expected.message),
+            call.actual?.kind === "error" &&
+              (call.actual.message.includes(call.expected.message) ||
+                (call.expected.or !== undefined && call.actual.message.includes(call.expected.or))),
             "wrong-answer",
             `${name} ${call.dir}:${call.name} actual ${JSON.stringify(call.actual)}`,
           );
