@@ -127,7 +127,7 @@ The `@zomme/frame-react` package provides ready-to-use components and hooks for 
 import { useFrameSDK } from '@zomme/frame-react';
 
 function App() {
-  const { emit, isReady, on, onAttr, props, sdkAvailable } = useFrameSDK();
+  const { emit, isReady, on, props, sdkAvailable, watchProps } = useFrameSDK();
 
   return (
     <div data-theme={props.theme}>
@@ -150,7 +150,7 @@ The `useFrameSDK` hook returns the following fields:
 | `isReady` | `boolean` | Indicates if the SDK is fully initialized and ready to communicate |
 | `sdkAvailable` | `boolean` | Indicates if the application is running inside a frame (true) or standalone (false) |
 | `on` | `(eventName: string, handler: Function) => void` | Function to listen to events from the parent application |
-| `onAttr` | `(attrName: string, handler: Function) => void` | Function to listen to specific attribute changes (e.g., `onAttr('theme', handleThemeChange)`) |
+| `watchProps` | `(propNames: K[], handler: (changes) => void) => () => void` | Function to listen to changes of specific properties (e.g., `watchProps(['theme'], (changes) => ...)`). Each entry of `changes` is `[newValue, oldValue]` |
 
 ### Basic Setup (Manual SDK)
 
@@ -185,7 +185,7 @@ import { useFrameSDK } from '@zomme/frame-react';
 import { useEffect } from 'react';
 
 function App() {
-  const { on, onAttr, props } = useFrameSDK();
+  const { on, props, watchProps } = useFrameSDK();
 
   useEffect(() => {
     // Listen to custom events from parent
@@ -193,11 +193,12 @@ function App() {
       console.log('User action:', data);
     });
 
-    // Listen to specific attribute changes
-    onAttr('theme', (newTheme) => {
+    // Listen to changes of specific properties
+    watchProps(['theme'], (changes) => {
+      const [newTheme] = changes.theme;
       console.log('Theme changed to:', newTheme);
     });
-  }, [on, onAttr]);
+  }, [on, watchProps]);
 
   return <div data-theme={props.theme}>Content</div>;
 }

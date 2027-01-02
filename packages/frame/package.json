@@ -58,6 +58,7 @@
 		"@e2e-dev/web": "0.17.2",
 		"@zomme/frame-react": "workspace:*",
 		"@zomme/frame-solid": "workspace:*",
+		"@zomme/frame-vue": "workspace:*",
 		"@anomaly/tear": "^0.3.1",
 		"@happy-dom/global-registrator": "^20.3.0",
 		"@types/react": "^18.3.18",
@@ -67,6 +68,8 @@
 		"react": "^18.3.1",
 		"react-dom": "^18.3.1",
 		"solid-js": "^1.9.11",
-		"typescript": "^5.3.3"
+		"typescript": "^5.3.3",
+		"vue": "^3.5.13",
+		"vue-router": "^4.3.0"
 	}
 }

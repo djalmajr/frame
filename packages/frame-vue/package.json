@@ -6,21 +6,31 @@
 	"main": "./dist/index.js",
 	"types": "./dist/index.d.ts",
 	"exports": {
-		".": "./dist/index.js"
+		".": {
+			"types": "./dist/index.d.ts",
+			"default": "./dist/index.js"
+		}
 	},
+	"files": [
+		"dist",
+		"README.md"
+	],
 	"scripts": {
 		"build": "bun build src/index.ts --outdir dist --target browser --format esm --external '@zomme/frame' --external '@zomme/frame/*' --external 'vue' --external 'vue-router' && tsc --emitDeclarationOnly",
 		"dev": "bun build src/index.ts --outdir dist --target browser --format esm --external '@zomme/frame' --external '@zomme/frame/*' --external 'vue' --external 'vue-router' --watch",
 		"lint:format": "bun biome check --write",
 		"lint:types": "bun tsc --noEmit",
-		"lint": "bun run lint:format && bun run lint:types"
+		"lint": "bun run lint:format && bun run lint:types",
+		"test": "bun test --preload ./tests/setup-dom.ts"
 	},
 	"peerDependencies": {
-		"@zomme/frame": "workspace:*",
+		"@zomme/frame": "^1.3.0",
 		"vue": "^3.0.0",
 		"vue-router": "^4.0.0"
 	},
 	"devDependencies": {
+		"@happy-dom/global-registrator": "^20.3.0",
+		"happy-dom": "^20.3.0",
 		"typescript": "^5.3.3",
 		"vue": "^3.5.13",
 		"vue-router": "^4.3.0"

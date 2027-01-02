@@ -1,14 +1,13 @@
 import { frameSDK } from "@zomme/frame/sdk";
-import { watch } from "vue";
-import type { Router } from "vue-router";
+import { type Router, START_LOCATION } from "vue-router";
 
 /**
  * Options for router synchronization
  */
 export interface RouterSyncOptions {
   /**
-   * Timeout in milliseconds to wait before resetting navigation flag
-   * @default 100
+   * Accepted for compatibility. Unused: whether a navigation came from
+   * the parent is decided by the path, not by a time window.
    */
   timeout?: number;
 }
@@ -17,12 +16,24 @@ export interface RouterSyncOptions {
  * Setup automatic router synchronization between Vue Router and parent shell
  *
  * This function handles bidirectional routing:
- * - Watches frameSDK.props.pathname changes and navigates the Vue router
- * - Emits 'navigate' events to parent when Vue router navigates
+ * - Follows `pathname` changes from the parent shell and navigates the
+ *   Vue router, including a `pathname` that arrives before or while the
+ *   SDK is initializing.
+ * - Emits 'navigate' events to parent when Vue router navigates.
+ *
+ * Whether a navigation came from the parent is decided by the path: a
+ * navigation that ended came from the host when its path, or the path it
+ * was redirected from, is the last one the host sent and is still waited
+ * for. Every other navigation that ended is told to the host. A
+ * navigation that failed tells nothing and changes nothing. No count, no
+ * timer.
+ *
+ * What is told is the path, without the query and the hash, so a change of
+ * only those is not told. A host that sends the path back keeps the query of
+ * the page; a host that sends a query or a hash is followed there.
  *
  * @param router - Vue Router instance
- * @param options - Optional configuration
- * @returns Cleanup function to remove listeners
+ * @returns Cleanup function that unsubscribes from the SDK and the router
  *
  * @example
  * ```typescript
@@ -34,76 +45,69 @@ export interface RouterSyncOptions {
  *   routes: [...]
  * });
  *
- * // Setup bidirectional sync
- * setupRouterSync(router);
+ * const cleanup = setupRouterSync(router);
  *
  * const app = createApp(App);
  * app.use(router);
  * app.mount('#app');
  * ```
- *
- * @example
- * ```typescript
- * // With custom timeout
- * setupRouterSync(router, { timeout: 150 });
- * ```
- *
- * @example
- * ```typescript
- * // With cleanup
- * const cleanup = setupRouterSync(router);
- *
- * // Later, when you want to stop syncing
- * cleanup();
- * ```
  */
-export function setupRouterSync(router: Router, options: RouterSyncOptions = {}): () => void {
-  const { timeout = 100 } = options;
+export function setupRouterSync(router: Router, _options: RouterSyncOptions = {}): () => void {
+  // The last path the host sent, until the router ends that navigation. An
+  // object, because the host can send the same path again meanwhile.
+  let awaited: { path: string } | undefined;
+  let lastEmittedPath = router.currentRoute.value.path;
 
-  // Flag to prevent emit loop when navigation comes from parent
-  let isSyncingFromParent = false;
-  let isInitialNavigation = true;
+  const followParentPath = (pathname: unknown) => {
+    if (typeof pathname !== "string" || !pathname) return;
+    // The router keeps the query and the hash apart from the path.
+    const target = router.resolve(pathname.startsWith("/") ? pathname : `/${pathname}`);
+    const current = router.currentRoute.value;
+    // A host that sends only the path says nothing about the query of the
+    // page: it stays.
+    const isThere =
+      target.fullPath === target.path
+        ? current.path === target.path
+        : current.fullPath === target.fullPath;
+    // While another path of the host is on its way, this one takes its place.
+    if (isThere && !awaited) return;
+    const mine = { path: target.path };
+    awaited = mine;
+    const settle = () => {
+      if (awaited === mine) awaited = undefined;
+    };
+    // Ended, refused, cancelled or failed: it is not waited for any more.
+    router.replace(target.fullPath).then(settle, settle);
+  };
 
-  // Watch pathname prop from parent shell (reactive)
-  const stopWatch = watch(
-    () => frameSDK.props.pathname,
-    (newPathname) => {
-      if (!newPathname) return;
+  // Subscribing stores the handler before initialize() resolves, so a
+  // pathname that arrives early is still followed. The initial read covers
+  // a pathname already set when setupRouterSync runs.
+  const stopWatch = frameSDK.watch((changes) => {
+    if ("pathname" in changes) {
+      followParentPath(changes.pathname?.[0]);
+    }
+  });
+  followParentPath(frameSDK.props?.pathname);
 
-      const path = newPathname.startsWith("/") ? newPathname : `/${newPathname}`;
-
-      // Skip if already on this path
-      if (router.currentRoute.value.path === path) {
-        return;
-      }
-
-      isSyncingFromParent = true;
-      router.replace(path).finally(() => {
-        setTimeout(() => {
-          isSyncingFromParent = false;
-        }, timeout);
-      });
-    },
-    { immediate: false }, // Don't trigger on initial render
-  );
-
-  // Emit navigation events to parent when route changes
-  const unregisterRouterHook = router.afterEach((to: any) => {
-    // Skip emitting event for initial navigation
-    if (isInitialNavigation) {
-      isInitialNavigation = false;
+  const unregisterRouterHook = router.afterEach((to, from, failure) => {
+    // A failed navigation tells nothing: the page did not move.
+    if (failure) return;
+    // The first navigation: the one that starts from START_LOCATION.
+    if (from === START_LOCATION) {
+      lastEmittedPath = to.path;
       return;
     }
-
-    // Skip if navigation was triggered by parent
-    if (isSyncingFromParent) {
+    // The navigation the host asked for, including a redirect it led to.
+    if (awaited && (to.path === awaited.path || to.redirectedFrom?.path === awaited.path)) {
+      lastEmittedPath = to.path;
       return;
     }
-
+    if (to.path === lastEmittedPath) return;
+    lastEmittedPath = to.path;
     frameSDK.emit("navigate", { path: to.path, replace: false, state: to.meta });
   });
 
-  // Return cleanup function
   return () => {
     stopWatch();
     unregisterRouterHook();
