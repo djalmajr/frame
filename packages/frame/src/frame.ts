@@ -14,6 +14,8 @@ import type {
 const logger = createLogger("z-frame");
 
 interface InitAttempt {
+  /** Sent at the load event: the page that takes it had loaded. */
+  atLoad: boolean;
   port: MessagePort;
   snapshot: Record<string, unknown>;
   watermark: number;
@@ -95,12 +97,12 @@ export class Frame extends HTMLElement {
   #ready = false;
   #origin!: string;
   #port!: MessagePort;
-  // The page in the iframe now. A page is usually ready BEFORE its load event
-  // (its script runs first, the images come later), so that load belongs to it.
-  // Another page is there when a page that already loaded loads again, or when
-  // a hello brings another id than the one of the page that is ready.
+  // The page that is ready. It is usually ready BEFORE its load event (its script
+  // runs first, the images come later), so that load belongs to it. Another page
+  // is there when it loaded and a load comes again, or when a hello is not its own.
   #pageLoaded = false;
   #pageId?: string;
+  #readyAt = 0;
   #loadTimer?: ReturnType<typeof setTimeout>;
   #loadErrorHandler?: (event: Event) => void;
   #loadHandler?: (event: Event) => void;
@@ -292,6 +294,7 @@ export class Frame extends HTMLElement {
   set __ready(value: boolean) {
     assertTestEnv();
     this.#ready = value;
+    this.#readyAt = Date.now();
   }
 
   /**
@@ -415,8 +418,6 @@ export class Frame extends HTMLElement {
    */
   private _initialize(): void {
     if (this.#iframe as unknown) return;
-    this.#pageLoaded = false;
-    this.#pageId = undefined;
     this.#readyTimedOut = false;
     this._setupIframe();
 
@@ -442,16 +443,15 @@ export class Frame extends HTMLElement {
     // (ótimo p/ children que registram cedo — SPAs client-side), reenviamos INIT
     // sempre que o child anuncia prontidão via CHILD_HELLO. Isso cobre children
     // que registram o listener tarde (SSR/code-split) e perderiam o INIT do 'load'.
-    // Depois do ready, um hello com outro id é de uma página nova (recarga); um
-    // hello da própria página, ainda em voo, ou sem id (SDK até 1.3.0) é ignorado.
+    // Depois do ready, um hello de outra página (recarga, redirecionamento) começa
+    // uma conversa nova; um da própria página, ainda em voo, é ignorado.
     this.#helloHandler = (event: MessageEvent) => {
       if (event.source !== this.#iframe?.contentWindow) return;
       if (!event.data || typeof event.data !== "object") return;
       const { page, type } = event.data as { page?: string; type?: string };
       if (type !== MessageEvent.CHILD_HELLO) return;
-      if (this.#ready && page && page !== this.#pageId) {
+      if (this.#ready && this._isAnotherPage(page)) {
         this._resetForNewPage();
-        this.#pageLoaded = false;
       }
       this._sendInit();
     };
@@ -460,18 +460,31 @@ export class Frame extends HTMLElement {
     this._setupAttributeObserver();
   }
 
+  /**
+   * Whether a hello that comes while a page is ready is of another page. The
+   * SDK up to 1.3.0 gives no id: it repeats its hello until the INIT comes, so
+   * one that is still coming half a second after READY is not of the page
+   * that answered.
+   */
+  private _isAnotherPage(page?: string): boolean {
+    if (this.#pageId || page) return page !== this.#pageId;
+    return Date.now() - this.#readyAt > 500;
+  }
+
   private _onIframeLoad(): void {
     if (!this.#iframe) return;
     if (this.#loadTimer) {
       clearTimeout(this.#loadTimer);
       this.#loadTimer = undefined;
     }
+    if (this.#ready && !this.#pageLoaded) {
+      this.#pageLoaded = true;
+      return;
+    }
     // The page that is ready had loaded before: this load is of another one.
-    if (this.#ready && this.#pageLoaded) this._resetForNewPage();
-    this.#pageLoaded = true;
-    if (this.#ready) return;
+    if (this.#ready) this._resetForNewPage();
     this._armReadyTimeout();
-    this._sendInit();
+    this._sendInit(true);
   }
 
   private _armReadyTimeout(): void {
@@ -572,7 +585,7 @@ export class Frame extends HTMLElement {
    * @param props - Props to serialize and send
    * @throws Error if contentWindow is not accessible
    */
-  private _sendInit(): void {
+  private _sendInit(atLoad = false): void {
     // Só antes do ready; depois disso o canal adotado já está estabelecido.
     // Uma página nova zera o ready em _resetForNewPage e volta a receber INIT.
     if (this.#ready || !this.#iframe) return;
@@ -590,6 +603,7 @@ export class Frame extends HTMLElement {
     // para que mudanças feitas depois dela sejam enviadas uma vez só.
     const channel = new MessageChannel();
     const attempt: InitAttempt = {
+      atLoad,
       port: channel.port1,
       snapshot: { ...props },
       watermark: this.#dirtySeq,
@@ -597,11 +611,13 @@ export class Frame extends HTMLElement {
     this.#initAttempts.add(attempt);
     channel.port1.onmessage = (event) => {
       try {
-        const data = event.data as { page?: string; type?: string } | null;
+        const data = event.data as { loaded?: boolean; page?: string; type?: string } | null;
         if (data?.type === MessageEvent.READY) {
           if (this.#ready) return; // duplicado: as outras portas já fecharam
           this.#port = channel.port1;
           this.#pageId = data.page;
+          // The SDK up to 1.3.0 does not say it.
+          this.#pageLoaded = data.loaded ?? attempt.atLoad;
           for (const other of [...this.#initAttempts]) {
             if (other !== attempt) {
               other.port.onmessage = null;
@@ -615,6 +631,7 @@ export class Frame extends HTMLElement {
             this.#readyTimer = undefined;
           }
           this.#ready = true;
+          this.#readyAt = Date.now();
           this._flushPendingChanges(attempt);
           this._dispatchLocalEvent("ready");
           return;

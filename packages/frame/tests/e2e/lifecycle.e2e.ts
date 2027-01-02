@@ -73,6 +73,24 @@ describe("life", () => {
     await proveConversation(browser, screen);
   });
 
+  test("a page to sign in, without the SDK, and the real one after it", async ({
+    app,
+    browser,
+    screen,
+  }) => {
+    await app.open("/host.html");
+    await hostCall(
+      browser,
+      `window.__host.mount({ src: "http://127.0.0.1:4322", pathname: "/plain.html" })`,
+    );
+    await guestFrame(browser).getByRole("link", "Sign in").tap();
+    await expectReady(screen);
+    await expect(guestFrame(browser).locator("html[data-loaded=yes]")).toHaveCount(1, {
+      timeout: 10_000,
+    });
+    await proveConversation(browser, screen);
+  });
+
   test("src changes", async ({ app, browser, screen }) => {
     await openReady(app, browser, screen);
     await hostCall(browser, `window.__host.setSrc("http://127.0.0.1:4322")`);

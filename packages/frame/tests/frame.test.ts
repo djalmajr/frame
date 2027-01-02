@@ -603,7 +603,7 @@ describe("Frame", () => {
       childPorts.push(port);
       const received: any[] = [];
       port.onmessage = (event: any) => received.push(event.data);
-      port.postMessage({ page: "page-1", type: MessageType.READY });
+      port.postMessage({ loaded: false, page: "page-1", type: MessageType.READY });
       await tick();
       expect(frame.isReady).toBe(true);
       return {
@@ -634,7 +634,6 @@ describe("Frame", () => {
       const { iframe, load, posted, readyHandler } = await readyBeforeLoad();
       load();
       hello(iframe.contentWindow, "page-1");
-      hello(iframe.contentWindow);
       expect(posted).toHaveLength(1);
 
       hello(iframe.contentWindow, "page-2");
@@ -642,12 +641,54 @@ describe("Frame", () => {
       expect(posted).toHaveLength(2);
       const port = posted[1].transfer[0] as MessagePort;
       childPorts.push(port);
-      port.postMessage({ page: "page-2", type: MessageType.READY });
+      port.postMessage({ loaded: false, page: "page-2", type: MessageType.READY });
       await tick();
       load();
       expect(frame.isReady).toBe(true);
       expect(posted).toHaveLength(2);
       expect(readyHandler).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps a page that came after one without the SDK, through its own load", async () => {
+      (frame as any)._initialize();
+      const realIframe = frame.__iframe;
+      const { iframe, posted } = createMockIframe();
+      frame.__iframe = iframe as any;
+      // A page to sign in: it loads, and never answers.
+      realIframe.dispatchEvent(new Event("load"));
+      hello(iframe.contentWindow, "page-2");
+      const port = posted[1].transfer[0] as MessagePort;
+      childPorts.push(port);
+      port.postMessage({ loaded: false, page: "page-2", type: MessageType.READY });
+      await tick();
+      realIframe.dispatchEvent(new Event("load"));
+      expect(frame.isReady).toBe(true);
+      expect(posted).toHaveLength(2);
+    });
+
+    it("notices another page with the SDK of 1.3.0, which gives no id", async () => {
+      (frame as any)._initialize();
+      const { iframe, posted } = createMockIframe();
+      frame.__iframe = iframe as any;
+      hello(iframe.contentWindow);
+      const port = posted[0].transfer[0] as MessagePort;
+      childPorts.push(port);
+      port.postMessage({ type: MessageType.READY });
+      await tick();
+      // One of the same page, still on its way.
+      hello(iframe.contentWindow);
+      expect(frame.isReady).toBe(true);
+      expect(posted).toHaveLength(1);
+
+      const now = Date.now;
+      Date.now = () => now() + 700;
+      try {
+        hello(iframe.contentWindow);
+      } finally {
+        Date.now = now;
+      }
+      expect(frame.isReady).toBe(false);
+      expect(posted).toHaveLength(2);
     });
 
     it("keeps a change made between the hello and the load", async () => {
@@ -663,7 +704,7 @@ describe("Frame", () => {
       childPorts.push(port);
       const received: any[] = [];
       port.onmessage = (event: any) => received.push(event.data);
-      port.postMessage({ page: "page-1", type: MessageType.READY });
+      port.postMessage({ loaded: false, page: "page-1", type: MessageType.READY });
       await tick();
       expect(received).toEqual([{ payload: { theme: "dark" }, type: MessageType.PROPS_UPDATE }]);
     });

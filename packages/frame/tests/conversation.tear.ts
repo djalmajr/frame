@@ -17,7 +17,7 @@
 //
 // A document loads once. Its script runs before its load event, so a page is
 // often ready before it loads; a reload brings another document, with another
-// id in its hello (none, for a page with the SDK of 1.3.0).
+// id in its hello and READY (none, for a page with the SDK of 1.3.0).
 
 import { assert, type Choice, choice, host, test, type VirtualHostClock } from "@anomaly/tear/mbt";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
@@ -103,6 +103,8 @@ interface Slot {
   epoch: number;
   /** The id of the document, and whether its load event came. */
   page: string;
+  /** Who listens to the messages of the window of this page. */
+  listeners: Set<(event: MessageEvent) => void>;
   pageLoaded: boolean;
   /** The document has the SDK of 1.3.0, whose hello has no id. */
   oldPage: boolean;
@@ -152,6 +154,7 @@ type Act =
   | { op: "callParent"; f: number; key: string; arg: string }
   | { op: "callGhost"; f: number }
   | { op: "pageReload"; f: number; old: boolean }
+  | { op: "plainPage"; f: number }
   | { op: "srcChange"; f: number; src: string }
   | { op: "disconnect"; f: number }
   | { op: "teardown"; f: number }
@@ -221,6 +224,7 @@ function makeSlot(_rig: Rig, index: number): Slot {
     propSetsStart: 0,
     epoch: 0,
     page: "",
+    listeners: new Set(),
     pageLoaded: false,
     oldPage: false,
     sdkLive: false,
@@ -305,6 +309,29 @@ function makeSlot(_rig: Rig, index: number): Slot {
 
 const PAGE_KEY = Symbol.for("@zomme/frame/page");
 
+let removeFromWindow: typeof window.removeEventListener | undefined;
+
+/** Gives the page the next INIT that the host sent it. */
+function deliverInit(slot: Slot): void {
+  const pending = slot.pendingInits.shift();
+  if (!pending) return;
+  const ports = pending.transfer.filter(
+    (item): item is MessagePort =>
+      typeof item === "object" &&
+      item !== null &&
+      !(item instanceof ArrayBuffer) &&
+      typeof (item as MessagePort).postMessage === "function",
+  );
+  const event = new MessageEvent("message", {
+    data: pending.message,
+    origin: new URL(slot.lastSrc).origin,
+    ports,
+  });
+  // Some environments drop `ports` from the init dict; set it directly.
+  (event as unknown as { ports: MessagePort[] }).ports = ports;
+  for (const listener of [...slot.listeners]) listener(event);
+}
+
 /** The load event of the document in the iframe: once for each document. */
 function loadPage(slot: Slot): void {
   if (slot.pageLoaded || !slot.iframe || !slot.connected) return;
@@ -361,8 +388,26 @@ function startPage(_rig: Rig, slot: Slot): void {
     });
   }
   slot.page = `page-${slot.index}-${slot.epoch}`;
+  // What READY says of the document: nothing, for a page with the SDK of 1.3.0.
+  const wire = sdk as unknown as { _sendToParent: (m: object, t?: Transferable[]) => boolean };
+  const send = wire._sendToParent.bind(sdk);
+  wire._sendToParent = (message, transfer) => {
+    if (!("loaded" in message)) return send(message, transfer);
+    return send(
+      slot.oldPage ? { type: "__READY__" } : { ...message, loaded: slot.pageLoaded },
+      transfer,
+    );
+  };
   (window as unknown as Record<symbol, string>)[PAGE_KEY] = slot.page;
+  // Each page has a window of its own: what it listens to is kept apart.
+  slot.listeners = new Set();
+  const { addEventListener } = window;
+  window.addEventListener = ((type: string, listener: never, ...rest: never[]) => {
+    if (type === "message") slot.listeners.add(listener);
+    else addEventListener.call(window, type, listener, ...rest);
+  }) as never;
   const promise = sdk.initialize();
+  window.addEventListener = addEventListener;
   void promise.then(
     () => {
       slot.initOutcome = "ok";
@@ -411,6 +456,11 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
         if (slot?.sdk) dispatchHello(rig, slot);
       },
     };
+    removeFromWindow ??= window.removeEventListener;
+    window.removeEventListener = ((type: string, listener: never, ...rest: never[]) => {
+      if (type === "message") for (const slot of rig.slots) slot.listeners.delete(listener);
+      removeFromWindow?.call(window, type, listener, ...rest);
+    }) as never;
     Object.defineProperty(window, "parent", { value: dispatcher, configurable: true });
     for (let i = 0; i < 2; i += 1) rig.slots.push(makeSlot(rig, i));
     return rig;
@@ -440,21 +490,7 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
             s.pendingInits.length > 0 &&
             (!s.ready || s.readyEpoch !== s.epoch)
           ) {
-            const pending = s.pendingInits.shift()!;
-            const ports = pending.transfer.filter(
-              (item): item is MessagePort =>
-                typeof item === "object" &&
-                item !== null &&
-                !(item instanceof ArrayBuffer) &&
-                typeof (item as MessagePort).postMessage === "function",
-            );
-            const event = new MessageEvent("message", {
-              data: pending.message,
-              origin: new URL(s.lastSrc).origin,
-              ports,
-            });
-            (event as unknown as { ports: MessagePort[] }).ports = ports;
-            window.dispatchEvent(event);
+            deliverInit(s);
             await flush(rig);
           }
           loadPage(s);
@@ -472,21 +508,7 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
             s.pendingInits.length > 0 &&
             (!s.ready || s.readyEpoch !== s.epoch)
           ) {
-            const pending = s.pendingInits.shift()!;
-            const ports = pending.transfer.filter(
-              (item): item is MessagePort =>
-                typeof item === "object" &&
-                item !== null &&
-                !(item instanceof ArrayBuffer) &&
-                typeof (item as MessagePort).postMessage === "function",
-            );
-            const event = new MessageEvent("message", {
-              data: pending.message,
-              origin: new URL(s.lastSrc).origin,
-              ports,
-            });
-            (event as unknown as { ports: MessagePort[] }).ports = ports;
-            window.dispatchEvent(event);
+            deliverInit(s);
             await flush(rig);
           }
           s.pendingInits = [];
@@ -530,24 +552,7 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
         return;
       }
       case "deliverInit": {
-        const pending = slot?.sdk ? slot.pendingInits.shift() : undefined;
-        if (pending) {
-          const ports = pending.transfer.filter(
-            (item): item is MessagePort =>
-              typeof item === "object" &&
-              item !== null &&
-              !(item instanceof ArrayBuffer) &&
-              typeof (item as MessagePort).postMessage === "function",
-          );
-          const event = new MessageEvent("message", {
-            data: pending.message,
-            origin: new URL(slot!.lastSrc).origin,
-            ports,
-          });
-          // Some environments drop `ports` from the init dict; set it directly.
-          (event as unknown as { ports: MessagePort[] }).ports = ports;
-          window.dispatchEvent(event);
-        }
+        if (slot?.sdk) deliverInit(slot);
         await flush(rig);
         return;
       }
@@ -755,6 +760,8 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
         await flush(rig);
         return;
       }
+      // "plainPage": a document without the SDK comes, as a page to sign in.
+      case "plainPage":
       case "pageReload": {
         if (!slot) return;
         if (slot.sdk) {
@@ -766,8 +773,8 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
         }
         slot.pendingInits = [];
         slot.pageLoaded = false;
-        slot.oldPage = act.old;
-        startPage(rig, slot);
+        slot.oldPage = act.op === "pageReload" && act.old;
+        if (act.op === "pageReload") startPage(rig, slot);
         await flush(rig);
         return;
       }
@@ -809,9 +816,7 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
             configurable: true,
           });
         }
-        if (!rig.slots.some((other) => other !== slot && other.sdk && !other.sdk.isInitialized)) {
-          startPage(rig, slot);
-        }
+        startPage(rig, slot);
         await flush(rig);
         return;
       }
@@ -925,6 +930,7 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
           ready: slot.ready,
           hasSdk: slot.sdk !== null,
           pageLoaded: slot.pageLoaded,
+          oldPage: slot.oldPage,
           sdkInitialized: slot.sdk?.isInitialized ?? false,
           initOutcome: slot.initOutcome,
           pendingInits: slot.pendingInits.length,
@@ -1027,6 +1033,7 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
 });
 
 interface SlotSnap {
+  oldPage: boolean;
   pageLoaded: boolean;
   connected: boolean;
   ready: boolean;
@@ -1080,15 +1087,12 @@ export default test<Act, null, { conv: typeof conv }>({
       const s = snap[`slot${f}`];
       if (!s || s.tornDown) continue;
       const ready = s.ready && s.sdkInitialized;
-      // The stand-in gives both pages one window: a second SDK must
-      // not start while another is still waiting for its INIT, or the
-      // INIT dispatched for one page lands in the other page's SDK.
-      const otherPending = Object.values(snap).some(
-        (other) => other.hasSdk && !other.sdkInitialized,
-      );
       if (!s.pageLoaded && s.connected) choices.push(choice<Act>({ op: "load", f }, 2));
-      choices.push(choice<Act>({ op: "hello", f }, 3));
-      if ((!s.hasSdk || s.initOutcome === "error") && !s.tornDown && s.connected && !otherPending)
+      // One more hello of the page: again while it waits, or still on its way
+      // when it was answered, which the host tells by the id.
+      if (s.hasSdk && !(s.sdkInitialized && s.oldPage))
+        choices.push(choice<Act>({ op: "hello", f }, 3));
+      if ((!s.hasSdk || s.initOutcome === "error") && !s.tornDown && s.connected)
         choices.push(choice<Act>({ op: "initPage", f }, 3));
       if (s.pendingInits > 0) {
         choices.push(choice<Act>({ op: "deliverInit", f }, 4));
@@ -1132,12 +1136,12 @@ export default test<Act, null, { conv: typeof conv }>({
         }
         choices.push(choice<Act>({ op: "callGhost", f }, 1));
       }
-      if (s.hasSdk && s.connected && !otherPending)
+      if (s.connected)
         for (const old of [false, true]) choices.push(choice<Act>({ op: "pageReload", f, old }, 1));
+      if (s.connected) choices.push(choice<Act>({ op: "plainPage", f }, 1));
       if (s.connected) {
         for (const src of SRCS) {
-          if (src !== s.props?.src && !otherPending)
-            choices.push(choice<Act>({ op: "srcChange", f, src }, 1));
+          if (src !== s.props?.src) choices.push(choice<Act>({ op: "srcChange", f, src }, 1));
         }
         choices.push(choice<Act>({ op: "disconnect", f }, 1));
         choices.push(choice<Act>({ op: "move", f }, 1));

@@ -298,7 +298,10 @@ export class FrameSDK {
         };
         window.addEventListener("pagehide", this.#pagehideHandler);
 
-        this._sendToParent({ page, type: MessageEvent.READY });
+        // The host sees the load event of each page that comes: it needs to
+        // know whether the one of this page is still to come.
+        const loaded = document.readyState === "complete";
+        this._sendToParent({ loaded, page, type: MessageEvent.READY });
 
         // What was asked before initialize() now has a port.
         for (const send of this.#waiting.splice(0)) send();
