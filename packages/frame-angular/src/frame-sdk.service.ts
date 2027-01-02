@@ -1,4 +1,4 @@
-import { Injectable } from "@angular/core";
+import { DestroyRef, Injectable, inject } from "@angular/core";
 import { frameSDK } from "@zomme/frame/sdk";
 import type { PropChanges } from "@zomme/frame/types";
 import { BehaviorSubject, Observable } from "rxjs";
@@ -95,6 +95,27 @@ export class FrameSDKService<T = Record<string, unknown>> {
    */
   sdkAvailable$: Observable<boolean> = this.sdkAvailableSubject.asObservable();
 
+  constructor() {
+    // Keep props$ and props current on every prop change, whether or not
+    // anybody subscribes to watch$() or watchProps$(). The watchers
+    // below only forward the changes; they do not own the sync.
+    const unwatch = frameSDK.watch((changes) => {
+      this.applyChanges(changes as unknown as Record<string, [unknown, unknown]>);
+    });
+    try {
+      inject(DestroyRef).onDestroy(unwatch);
+    } catch {
+      // Constructed outside an injection context: the watch stays.
+    }
+  }
+
+  private applyChanges(changes: Record<string, [unknown, unknown]>): void {
+    const updates = Object.fromEntries(
+      Object.entries(changes).map(([key, tuple]) => [key, tuple?.[0]]),
+    );
+    this.propsSubject.next({ ...this.propsSubject.value, ...updates } as T);
+  }
+
   /**
    * Get current props value (synchronous)
    */
@@ -126,7 +147,7 @@ export class FrameSDKService<T = Record<string, unknown>> {
   async initialize(expectedOrigin?: string, timeout?: number): Promise<void> {
     try {
       await frameSDK.initialize(expectedOrigin, timeout);
-      this.propsSubject.next(frameSDK.props as T);
+      this.propsSubject.next({ ...(frameSDK.props ?? {}) } as T);
       this.isReadySubject.next(true);
       this.sdkAvailableSubject.next(true);
     } catch (error) {
@@ -180,15 +201,6 @@ export class FrameSDKService<T = Record<string, unknown>> {
   watch$(): Observable<PropChanges<T>> {
     return new Observable((subscriber) => {
       const handler = (changes: PropChanges<T>) => {
-        // Update props subject with new values
-        const updates = Object.fromEntries(
-          Object.entries(changes).map(([key, tuple]) => {
-            const value = tuple as any;
-            return [key, value?.[0]];
-          }),
-        );
-        const currentProps = this.propsSubject.value;
-        this.propsSubject.next({ ...currentProps, ...updates });
         subscriber.next(changes);
       };
 
@@ -221,15 +233,6 @@ export class FrameSDKService<T = Record<string, unknown>> {
   watchProps$<K extends keyof T>(propNames: K[]): Observable<PropChanges<T, K>> {
     return new Observable((subscriber) => {
       const handler = (changes: PropChanges<T, K>) => {
-        // Update props subject with new values
-        const updates = Object.fromEntries(
-          Object.entries(changes).map(([key, tuple]) => {
-            const value = tuple as any;
-            return [key, value?.[0]];
-          }),
-        );
-        const currentProps = this.propsSubject.value;
-        this.propsSubject.next({ ...currentProps, ...updates });
         subscriber.next(changes);
       };
 

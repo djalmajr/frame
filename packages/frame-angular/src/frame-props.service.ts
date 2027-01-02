@@ -1,4 +1,12 @@
-import { computed, Injectable, inject, NgZone, type Signal, signal } from "@angular/core";
+import {
+  computed,
+  DestroyRef,
+  Injectable,
+  inject,
+  NgZone,
+  type Signal,
+  signal,
+} from "@angular/core";
 import { frameSDK } from "@zomme/frame/sdk";
 
 /**
@@ -51,17 +59,25 @@ export class FramePropsService {
     this._propsSignal = computed(() => {
       // Read version to create dependency - this makes Angular re-run computed when props change
       this.propsVersion();
-      return (frameSDK.props ?? {}) as unknown;
+      // Return a fresh copy: frameSDK.props changes in place, so returning
+      // the same object would leave downstream computeds and OnPush
+      // templates seeing no change.
+      return { ...(frameSDK.props ?? {}) } as unknown;
     });
 
     // Watch for any prop changes from the parent and increment version
     // CRITICAL: Run inside NgZone so Angular detects the Signal change!
     // postMessage callbacks run outside Angular's zone by default
-    frameSDK.watch(() => {
+    const unwatch = frameSDK.watch(() => {
       this._zone.run(() => {
         this._propsVersion.update((v) => v + 1);
       });
     });
+    try {
+      inject(DestroyRef).onDestroy(unwatch);
+    } catch {
+      // Constructed outside an injection context: the watch stays.
+    }
   }
 
   /**

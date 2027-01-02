@@ -37,7 +37,8 @@
 		"dev": "ng-packagr -p ng-package.json --watch",
 		"lint:format": "bun biome check --write",
 		"lint:types": "bun tsc --noEmit",
-		"lint": "bun run lint:format && bun run lint:types"
+		"lint": "bun run lint:format && bun run lint:types",
+		"test": "bun test --preload ./tests/setup-dom.ts"
 	},
 	"peerDependencies": {
 		"@angular/core": "^21.0.0",
@@ -46,10 +47,15 @@
 		"rxjs": "^7.0.0"
 	},
 	"devDependencies": {
+		"@angular/common": "^21.0.0",
 		"@angular/compiler": "^21.1.0",
 		"@angular/compiler-cli": "^21.1.0",
 		"@angular/core": "^21.0.0",
+		"@angular/platform-browser": "^21.0.0",
+		"@angular/platform-browser-dynamic": "^21.0.0",
 		"@angular/router": "^21.0.0",
+		"@happy-dom/global-registrator": "^20.3.0",
+		"happy-dom": "^20.3.0",
 		"ng-packagr": "^21.1.0",
 		"rxjs": "^7.0.0",
 		"tslib": "^2.8.1",

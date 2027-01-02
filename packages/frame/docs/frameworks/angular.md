@@ -210,10 +210,21 @@ export class AppComponent {
 ```
 
 The `setupRouterSync` function:
-- Syncs parent route changes to frame router
-- Syncs frame route changes to parent router
+- Follows `pathname` prop changes from the parent shell (and `route-change`
+  events, the same way) and navigates the frame router, including a
+  `pathname` that arrives before the SDK finishes initializing
+- Emits `navigate` with the `urlAfterRedirects` (query included) for
+  navigations the frame makes itself; the first navigation and the ones
+  the host asked for are not told back, and a navigation a guard refuses
+  tells nothing
+- A host that sends only the path leaves the query and the hash of the
+  page alone; a host that sends a query or a hash is followed there
 - Handles cleanup automatically
-- Preserves query parameters and frames
+
+`FrameSDKService.props$` and `props` update on every prop change, without
+subscribing to `watch$()` or `watchProps$()` first. `provideFrameSDK`
+calls `onStandalone` and skips router sync when no host answers the SDK,
+and `onReady` only when one does.
 
 ### Bootstrap with Standalone API
 

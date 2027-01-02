@@ -157,7 +157,7 @@ When `routerSync: true` is enabled, the child app's Angular Router automatically
 
 **Child → Parent:** When the user navigates inside the child app (e.g., clicks a link to `/details`), the child automatically emits a `navigate` event to the parent. The parent can then update the browser URL to reflect the full path (e.g., `/tasks/details`).
 
-**Parent → Child:** When the parent shell navigates to a route that includes the child's base path (e.g., `/tasks/settings`), it can emit a `route-change` event. The child receives this and navigates its internal router to `/settings`.
+**Parent → Child:** When the parent shell navigates to a route that includes the child's base path (e.g., `/tasks/settings`), it changes the `pathname` prop (or emits a `route-change` event, the same way). The child receives this and navigates its internal router to `/settings`. A `pathname` that sends only the path leaves the query and the hash of the page alone. The first navigation and the ones the host asked for are not told back; a `navigate` event from the child carries the `urlAfterRedirects`, with the query.
 
 ```
 Shell URL: /tasks/settings
