@@ -742,6 +742,28 @@ describe("Frame", () => {
       expect(posted).toHaveLength(2);
     });
 
+    it("says null for an attribute taken out after the INIT, and nothing for one put back", async () => {
+      (frame as any)._initialize();
+      const { iframe, posted } = createMockIframe();
+      frame.__iframe = iframe as any;
+      frame.setAttribute("api-url", "https://api.example.com");
+      frame.setAttribute("theme", "light");
+      hello(iframe.contentWindow, "page-1");
+      frame.removeAttribute("api-url");
+      frame.removeAttribute("theme");
+      frame.setAttribute("theme", "light");
+      const port = posted[0].transfer[0] as MessagePort;
+      childPorts.push(port);
+      const received: any[] = [];
+      port.onmessage = (event: any) => received.push(event.data);
+      port.postMessage({ loaded: false, page: "page-1", type: MessageType.READY });
+      await tick();
+      expect(Object.keys(posted[0].message.payload)).toContain("theme");
+      const updates = received.filter((item) => item.type === MessageType.PROPS_UPDATE);
+      expect(updates).toHaveLength(1);
+      expect(Object.values(updates[0].payload)).toEqual([null]);
+    });
+
     it("keeps a change made between the hello and the load", async () => {
       (frame as any)._initialize();
       const realIframe = frame.__iframe;
