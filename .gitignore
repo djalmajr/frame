@@ -42,6 +42,7 @@ lerna-debug.log*
 
 # Testing
 coverage/
+.e2e/
 .nyc_output/
 
 # Angular
