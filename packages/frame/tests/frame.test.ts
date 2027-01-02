@@ -198,6 +198,25 @@ describe("Frame", () => {
       expect(second.getAttribute("sandbox")).toBe("allow-scripts");
     });
 
+    it("says error when src changes to what is not an address, and opens the next one", async () => {
+      const errors: string[] = [];
+      frame.addEventListener("error", (event) =>
+        errors.push((event as CustomEvent).detail.message),
+      );
+      frame.setAttribute("src", SRC);
+      document.body.append(frame);
+      await tick();
+      expect(frame.querySelector("iframe")).not.toBeNull();
+
+      frame.setAttribute("src", "not an address");
+      expect(frame.querySelector("iframe")).toBeNull();
+      expect(errors).toHaveLength(1);
+
+      frame.setAttribute("src", "http://localhost:4000");
+      expect(frame.querySelector("iframe")?.src).toBe("http://localhost:4000/");
+      expect(errors).toHaveLength(1);
+    });
+
     it("should recreate the iframe when src changes", () => {
       (frame as any)._setupIframe();
       const first = frame.__iframe;

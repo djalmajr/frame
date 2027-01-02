@@ -323,16 +323,7 @@ export class Frame extends HTMLElement {
 
     // If element is connected and we have src, initialize
     if (this.isConnected && this.src && !this.#iframe) {
-      try {
-        this.#origin = new URL(this.src).origin;
-        this._initialize();
-      } catch (error) {
-        console.error(`[z-frame] Initialization failed:`, error);
-        this._emit("error", {
-          message: error instanceof Error ? error.message : "Initialization failed",
-          error,
-        });
-      }
+      this._open();
     }
 
     // If src or sandbox changes after initialization, recreate iframe
@@ -349,8 +340,7 @@ export class Frame extends HTMLElement {
         logger.log(`${name} changed - recreating iframe`);
         this._cleanup();
         if (!this.src) return;
-        this.#origin = new URL(this.src).origin;
-        this._initialize();
+        this._open();
         return; // Don't send PROPS_UPDATE, new iframe gets INIT with all props
       }
     }
@@ -392,18 +382,23 @@ export class Frame extends HTMLElement {
       // If src is set and not yet initialized, do it now. On a move the
       // disconnect already cleared #iframe, so this re-initializes.
       if (this.src && !this.#iframe) {
-        try {
-          this.#origin = new URL(this.src).origin;
-          this._initialize();
-        } catch (error) {
-          console.error(`[z-frame] Initialization failed:`, error);
-          this._emit("error", {
-            message: error instanceof Error ? error.message : "Initialization failed",
-            error,
-          });
-        }
+        this._open();
       }
     });
+  }
+
+  /** Opens the page of `src`. What is not an address raises `error`. */
+  private _open(): void {
+    try {
+      this.#origin = new URL(this.src as string).origin;
+      this._initialize();
+    } catch (error) {
+      console.error(`[z-frame] Initialization failed:`, error);
+      this._emit("error", {
+        message: error instanceof Error ? error.message : "Initialization failed",
+        error,
+      });
+    }
   }
 
   /**
