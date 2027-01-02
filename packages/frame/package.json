@@ -54,9 +54,6 @@
 		"playground": "bash e2e/serve.sh",
 		"test:tear": "tear test tests/conversation.tear.ts --runs 200"
 	},
-	"dependencies": {
-		"flatted": "^3.3.1"
-	},
 	"devDependencies": {
 		"@e2e-dev/web": "0.17.2",
 		"@zomme/frame-react": "workspace:*",

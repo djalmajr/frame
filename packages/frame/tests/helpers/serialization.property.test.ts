@@ -10,11 +10,10 @@ import { deserializeValue, serializeValue } from "../../src/helpers/serializatio
  * returning that name, and the deserialized leaf must be a proxy function
  * whose call returns the same name.
  *
- * The main property covers what the protocol promises: plain data and
- * functions. Special values the protocol does not round-trip today (cycles,
- * Date, Map, nested ArrayBuffer, user keys named `__fn` / `__proto__`,
- * nested `undefined`) are pinned as xfailExamples: they fail until the
- * round-trip is fixed, and an unexpected pass means the fix landed.
+ * The main property covers what the protocol promises: plain data,
+ * functions, `undefined` and user keys named `__fn`. Special values
+ * (cycles, Date, Map, nested ArrayBuffer, user keys named `__proto__`,
+ * nested `undefined`) are covered by the properties below.
  */
 
 type Generated =
@@ -22,6 +21,7 @@ type Generated =
   | number
   | boolean
   | null
+  | undefined
   | { $fn: string }
   | Generated[]
   | Record<string, Generated>;
@@ -34,12 +34,13 @@ const valueGen: import("@anomaly/tear/pbt").Gen<Generated> = gen.recursive(
     gen.int({ min: -10, max: 10 }),
     gen.bool(),
     gen.constant<null>(null),
+    gen.constant<undefined>(undefined),
     fnLeaf,
   ]),
   (self) =>
     gen.oneOf([
       gen.array(self, { minLength: 0, maxLength: 3 }),
-      gen.dictionary(gen.constantFrom("a", "b", "c", "x", "y"), self, {
+      gen.dictionary(gen.constantFrom("a", "b", "c", "x", "y", "__fn"), self, {
         minLength: 0,
         maxLength: 3,
       }),
@@ -108,18 +109,17 @@ propTest(
   }),
 );
 
-// The same object twice: flatted keeps both mentions, deserializeValue
-// rebuilds each one separately, so the values come back equal but not
-// identical. Equality (not identity) is what the property asserts.
+// The same object twice is one object again: the structured clone keeps
+// identity, and so does the round-trip.
 propTest(
-  "the same object twice round-trips by value",
+  "the same object twice round-trips as one object",
   property(gen.record({ shared: gen.string({ maxLength: 6 }) }), (shared) => {
     const sharedObj = { text: shared.shared };
     const value = { first: sharedObj, second: sharedObj };
     const back = roundTrip(value) as { first: unknown; second: unknown };
     expect(back.first).toEqual(sharedObj);
     expect(back.second).toEqual(sharedObj);
-    expect(back.first).not.toBe(back.second);
+    expect(back.first).toBe(back.second);
   }),
 );
 
@@ -130,47 +130,131 @@ propTest(
   }),
 );
 
-// --- Special values: pinned as expected failures -------------------------
-// Each xfailExample asserts the round-trip the value would need. It fails
-// today; fixing the round-trip turns it into an unexpected pass, which the
-// runner flags, so the example can move into the main property.
+// Special values, as the structured clone gives them. Functions inside
+// are `() => name`, so the deserialized stand-in is checked by calling
+// it, the same way the main property checks them.
+function assertSpecial(original: unknown, back: unknown, path: string): void {
+  if (typeof original === "function") {
+    expect(typeof back, `${path} is function`).toBe("function");
+    expect((back as () => unknown)(), `${path} calls back`).toBe((original as () => unknown)());
+    return;
+  }
+  if (original instanceof Date) {
+    expect(back, `${path} is Date`).toBeInstanceOf(Date);
+    expect((back as Date).getTime(), path).toBe(original.getTime());
+    return;
+  }
+  if (original instanceof RegExp) {
+    expect(back, `${path} is RegExp`).toBeInstanceOf(RegExp);
+    expect((back as RegExp).source, `${path} source`).toBe(original.source);
+    expect((back as RegExp).flags, `${path} flags`).toBe(original.flags);
+    return;
+  }
+  if (original instanceof Error) {
+    expect(back, `${path} is Error`).toBeInstanceOf(Error);
+    expect((back as Error).message, `${path} message`).toBe(original.message);
+    for (const key of Object.keys(original)) {
+      assertSpecial(
+        (original as Record<string, unknown>)[key],
+        (back as Record<string, unknown>)[key],
+        `${path}.${key}`,
+      );
+    }
+    return;
+  }
+  if (original instanceof ArrayBuffer) {
+    expect(back, `${path} is ArrayBuffer`).toBeInstanceOf(ArrayBuffer);
+    expect(new Uint8Array(back as ArrayBuffer), path).toEqual(new Uint8Array(original));
+    return;
+  }
+  if (ArrayBuffer.isView(original)) {
+    expect(back, `${path} is a view`).toBeInstanceOf((original as ArrayBufferView).constructor);
+    expect(Array.from(back as ArrayLike<unknown>), path).toEqual(Array.from(original));
+    return;
+  }
+  if (original instanceof Map) {
+    expect(back, `${path} is Map`).toBeInstanceOf(Map);
+    const entries = Array.from((original as Map<unknown, unknown>).entries());
+    const backEntries = Array.from((back as Map<unknown, unknown>).entries());
+    expect(backEntries.length, `${path} size`).toBe(entries.length);
+    entries.forEach(([key, value], i) => {
+      assertSpecial(key, backEntries[i]?.[0], `${path} key ${i}`);
+      assertSpecial(value, backEntries[i]?.[1], `${path} value ${i}`);
+    });
+    return;
+  }
+  if (original instanceof Set) {
+    expect(back, `${path} is Set`).toBeInstanceOf(Set);
+    const items = Array.from(original as Set<unknown>);
+    const backItems = Array.from(back as Set<unknown>);
+    expect(backItems.length, `${path} size`).toBe(items.length);
+    items.forEach((item, i) => {
+      assertSpecial(item, backItems[i], `${path} item ${i}`);
+    });
+    return;
+  }
+  if (Array.isArray(original)) {
+    expect(Array.isArray(back), `${path} is array`).toBe(true);
+    expect((back as unknown[]).length, `${path} length`).toBe(original.length);
+    original.forEach((item, i) => {
+      assertSpecial(item, (back as unknown[])[i], `${path}[${i}]`);
+    });
+    return;
+  }
+  if (typeof original === "object" && original !== null) {
+    expect(back, `${path} is object`).toBeTypeOf("object");
+    expect(Object.keys(back as object).sort(), `${path} keys`).toEqual(
+      Object.keys(original).sort(),
+    );
+    for (const key of Object.keys(original)) {
+      assertSpecial(
+        (original as Record<string, unknown>)[key],
+        (back as Record<string, unknown>)[key],
+        `${path}.${key}`,
+      );
+    }
+    return;
+  }
+  expect(back, path).toEqual(original);
+}
 
-const xfail = (name: string, values: unknown) => {
-  // The generator draws only a passing plain value; the special value is a
-  // pinned expected-failure example, so the property passes while it fails.
-  propTest(
-    name,
-    property(gen.constantFrom({ plain: 1 }), (value: unknown) => {
-      const back = roundTrip(value);
-      // Strict on own keys: `toEqual` alone ignores a dropped `undefined`
-      // property, which is exactly the loss under test.
-      if (typeof value === "object" && value !== null && !Array.isArray(value)) {
-        expect(Object.keys(back as object).sort(), "own keys").toEqual(Object.keys(value).sort());
-      }
-      expect(back).toEqual(value);
-    }).xfailExample([values]),
-  );
-};
+const fnNamed = (name: string) => () => name;
+const withDetail = new Error("boom") as Error & { detail: string };
+withDetail.detail = "deep";
 
-xfail(
-  "a cycle round-trips",
-  (() => {
-    const obj: Record<string, unknown> = { name: "cycle" };
-    obj.self = obj;
-    return obj;
-  })(),
+propTest(
+  "special values round-trip as the structured clone gives them",
+  property(
+    gen.constantFrom<unknown>(
+      new Date("2027-01-02T00:00:00.000Z"),
+      new Map<unknown, unknown>([
+        ["k", 1],
+        ["cb", fnNamed("map-cb")],
+      ]),
+      new Set<unknown>([fnNamed("set-cb"), "tag"]),
+      /ab+c/gi,
+      withDetail,
+      new Uint8Array([1, 2, 3]),
+      { buffer: new Uint8Array([4, 5]).buffer },
+      { kept: 1, dropped: undefined },
+      [1, undefined, 3],
+      { __fn: "not-a-function" },
+      JSON.parse('{"__proto__": {"polluted": true}}'),
+      { when: new Date("2027-01-02T00:00:00.000Z"), cb: fnNamed("nested") },
+    ),
+    (value) => {
+      assertSpecial(value, roundTrip(value), "$");
+    },
+  ),
 );
 
-xfail("a Date round-trips", new Date("2027-01-02T00:00:00.000Z"));
-
-xfail("a Map round-trips", new Map([["k", 1]]));
-
-xfail("a nested ArrayBuffer round-trips", { buffer: new ArrayBuffer(4) });
-
-xfail("a user key __fn round-trips", { __fn: "not-a-function" });
-
-xfail("a user key __proto__ round-trips", JSON.parse('{"__proto__": {"polluted": true}}'));
-
-xfail("undefined inside an array round-trips", [1, undefined, 3]);
-
-xfail("undefined inside an object round-trips", { kept: 1, dropped: undefined });
+propTest(
+  "a cycle round-trips as a cycle",
+  property(gen.constantFrom({}), () => {
+    const obj: Record<string, unknown> = { name: "cycle" };
+    obj.self = obj;
+    const back = roundTrip(obj) as Record<string, unknown>;
+    expect(back.name).toBe("cycle");
+    expect(back.self).toBe(back);
+  }),
+);

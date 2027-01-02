@@ -117,9 +117,9 @@ export class Frame extends HTMLElement {
     super();
 
     // Initialize function manager
-    this.#manager = new FunctionManager((message, transferables = []) => {
-      this._sendToIframe(message, transferables);
-    });
+    this.#manager = new FunctionManager((message, transferables = []) =>
+      this._sendToIframe(message, transferables),
+    );
   }
 
   /**
@@ -519,7 +519,9 @@ export class Frame extends HTMLElement {
     if (!contentWindow) return;
 
     const props = this._collectAllProps();
-    const { serialized, transferables } = this.#manager.serialize(props);
+    const { serialized, transferables } = this.#manager.serialize(props, {
+      transferBuffers: false,
+    });
 
     // Canal novo a cada envio (load + hello). O child processa apenas o 1º INIT
     // que recebe e responde READY naquela porta; adotamos essa porta abaixo. As
@@ -557,7 +559,9 @@ export class Frame extends HTMLElement {
   _sendPropUpdate(updates: Record<string, unknown>): void {
     if (!this.#ready) return;
 
-    const { serialized, transferables } = this.#manager.serialize(updates);
+    const { serialized, transferables } = this.#manager.serialize(updates, {
+      transferBuffers: false,
+    });
 
     this._sendToIframe(
       {
@@ -584,7 +588,9 @@ export class Frame extends HTMLElement {
         // Skip observed attributes (handled by attributeChangedCallback)
         if (attrName && !observedAttrsSet.has(attrName)) {
           const value = this.getAttribute(attrName);
-          const { serialized, transferables } = this.#manager.serialize(value);
+          const { serialized, transferables } = this.#manager.serialize(value, {
+            transferBuffers: false,
+          });
 
           this._sendToIframe(
             {

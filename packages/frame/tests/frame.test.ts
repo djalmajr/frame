@@ -349,7 +349,10 @@ describe("Frame", () => {
     it("should intercept register events and store child functions", () => {
       (frame as any)._handleMessageFromIframe({
         type: MessageType.CUSTOM_EVENT,
-        payload: { name: "register", data: { refresh: { __fn: "fn-1" } } },
+        payload: {
+          name: "register",
+          data: { refresh: { __fn: "fn-1", __meta: { name: "refresh" } } },
+        },
       });
 
       expect(frame._registeredFunctions.has("refresh")).toBe(true);

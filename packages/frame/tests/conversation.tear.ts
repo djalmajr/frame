@@ -879,7 +879,8 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
                       VALUE_KEYS.includes(key) ||
                       ATTR_KEYS.includes(key) ||
                       FN_KEYS.includes(key) ||
-                      key === "burstFn",
+                      key === "burstFn" ||
+                      key === "blob",
                   )
                   .map(([key, value]) => [key, safeValue(value)]),
               )
@@ -1265,20 +1266,21 @@ export default test<Act, null, { conv: typeof conv }>({
           }
         }
       }
+      // Host events with a function, nested buffers in props, a burst of
+      // re-sets of one function, and a buffer set twice are covered by
+      // the unit tests of this brief: the model cannot force a GC, so
+      // functions-pile-up is proven there with Bun.gc(true).
       if (s.childLog.some((e) => e.withFn && e.fnKind === "token")) {
-        knownBug("host-event-function-not-deserialized", { issue: name });
+        assert(false, "host-event-function-not-deserialized", `${name} child fn token`);
       }
       if (s.props) {
         const bufferSet = [...s.propSets].reverse().find((p) => p.kind === "buffer");
         if (bufferSet && bufferSet.phase === "ready" && s.props.blob !== "__buffer__") {
-          knownBug("arraybuffer-nested-lost", { issue: name });
+          assert(false, "arraybuffer-nested-lost", name);
         }
       }
-      if (s.burstDelta !== null && s.burstDelta > 1) {
-        knownBug("functions-pile-up", { issue: `${name} delta ${s.burstDelta}` });
-      }
       if (s.maxBufferTransfers >= 2) {
-        knownBug("arraybuffer-sent-twice", { issue: name });
+        assert(false, "arraybuffer-sent-twice", name);
       }
     }
   },

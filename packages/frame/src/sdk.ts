@@ -252,9 +252,9 @@ export class FrameSDK {
           this.#port = event.ports[0];
 
           // Initialize function manager
-          this.#functionManager = new FunctionManager((msg, transferables = []) => {
-            this._sendToParent(msg, transferables);
-          });
+          this.#functionManager = new FunctionManager((msg, transferables = []) =>
+            this._sendToParent(msg, transferables),
+          );
 
           // Deserialize props (may contain functions from parent)
           this.props = this.#functionManager.deserialize(message.payload) as FrameProps;
@@ -385,7 +385,7 @@ export class FrameSDK {
           logger.warn("Invalid EVENT message:", message);
           return;
         }
-        this._emitLocalEvent(eventMsg.name, eventMsg.data);
+        this._emitLocalEvent(eventMsg.name, this.#functionManager.deserialize(eventMsg.data));
         break;
       }
 

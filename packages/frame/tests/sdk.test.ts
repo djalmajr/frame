@@ -343,6 +343,22 @@ describe("FrameSDK", () => {
       expect(handler).toHaveBeenCalledWith({ value: 42 });
     });
 
+    it("should deserialize a function token in EVENT data", () => {
+      const handler = mock(() => {});
+      sdk.on("with-callback", handler);
+
+      deliver({
+        type: MessageType.EVENT,
+        name: "with-callback",
+        data: { callback: { __fn: "fn-1", __meta: { name: "cb" } } },
+      });
+
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect(typeof (handler.mock.calls[0]?.[0] as { callback: unknown }).callback).toBe(
+        "function",
+      );
+    });
+
     it("should remove event listener with off()", () => {
       const handler = mock(() => {});
       sdk.on("test-event", handler);

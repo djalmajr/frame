@@ -18,6 +18,13 @@ const render = (id: string, value: unknown) => {
 
 const describe = (value: unknown): unknown => {
   if (value instanceof ArrayBuffer) return { bytes: [...new Uint8Array(value)] };
+  if (value instanceof Date) return { date: value.toISOString() };
+  if (value instanceof RegExp) return { regexp: value.source };
+  if (value instanceof Error) return { error: value.message };
+  if (value instanceof Map)
+    return { map: [...value.entries()].map(([k, v]) => [describe(k), describe(v)]) };
+  if (value instanceof Set) return { set: [...value].map(describe) };
+  if (ArrayBuffer.isView(value)) return { bytes: [...new Uint8Array(value.buffer)] };
   if (typeof value === "function") return "<function>";
   if (Array.isArray(value)) return value.map(describe);
   if (value && typeof value === "object") {
@@ -200,6 +207,46 @@ window.__host = {
     (frame as unknown as { emit: (n: string, d?: unknown) => void })?.emit("buffer-event", {
       bytes: new Uint8Array([1, 2, 3, 4]).buffer,
     });
+  },
+  emitRich: () => {
+    (frame as unknown as { emit: (n: string, d?: unknown) => void })?.emit("rich-event", {
+      when: new Date("2027-01-02T00:00:00.000Z"),
+      lookup: new Map([["k", 1]]),
+      tags: new Set(["a", "b"]),
+      pattern: /ab+c/gi,
+      bytes: new Uint8Array([1, 2, 3]),
+    });
+  },
+  emitMapCallback: () => {
+    (frame as unknown as { emit: (n: string, d?: unknown) => void })?.emit("map-callback", {
+      callback: new Map([
+        [
+          "cb",
+          async (value: string) => {
+            calls.push({ kind: "map-callback", received: value });
+            render("host-calls", calls);
+            return `host-saw:${value}`;
+          },
+        ],
+      ]),
+    });
+  },
+  setPropBitmapTwice: async () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 2;
+    canvas.height = 2;
+    const bitmap = await createImageBitmap(canvas);
+    if (frame) {
+      (frame as unknown as Record<string, unknown>).bitmap = bitmap;
+      (frame as unknown as Record<string, unknown>).bitmap = bitmap;
+    }
+  },
+  keepBuffer: new Uint8Array([8, 9]).buffer,
+  setPropTwice: (name: string) => {
+    if (frame) {
+      (frame as unknown as Record<string, unknown>)[name] = window.__host.keepBuffer;
+      (frame as unknown as Record<string, unknown>)[name] = window.__host.keepBuffer;
+    }
   },
   callGuest,
   callConcurrent,

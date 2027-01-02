@@ -25,9 +25,30 @@ export class FunctionManager {
   #pendingFunctionCalls = new Map<string, PendingFunctionCall>();
   #trackedFunctions = new Set<string>();
   #postMessage: PostMessageFn;
+  #finalizationRegistry?: FinalizationRegistry<string>;
+  #registryLimitWarned = false;
 
   constructor(postMessage: PostMessageFn) {
     this.#postMessage = postMessage;
+    if (typeof FinalizationRegistry !== "undefined") {
+      this.#finalizationRegistry = new FinalizationRegistry<string>((fnId) => {
+        // The receiving side drops its stand-in; tell the sender to drop
+        // the function behind this one id. Each send has its own id, so a
+        // stand-in somebody still holds keeps working. Cleanup does not
+        // silence this: the host keeps one manager for its whole life,
+        // and a release after a cleanup is as harmless as one before it.
+        try {
+          this.#send({ fnId, type: MessageEvent.FUNCTION_RELEASE });
+        } catch {
+          // A dead port cannot be told; the sender cleans up on disconnect.
+        }
+      });
+    }
+  }
+
+  /** Send a message, reporting failure instead of swallowing it. */
+  #send(message: unknown, transferables: Transferable[] = []): boolean {
+    return (this.#postMessage(message, transferables) as unknown as boolean) !== false;
   }
 
   /**
@@ -60,11 +81,20 @@ export class FunctionManager {
   /**
    * Serialize a value (including functions and transferables)
    */
-  serialize(value: unknown): {
+  serialize(
+    value: unknown,
+    options?: { transferBuffers?: boolean },
+  ): {
     serialized: unknown;
     transferables: Transferable[];
   } {
-    return serializeValue(value, this.#functionRegistry, this.#trackedFunctions);
+    return serializeValue(value, this.#functionRegistry, this.#trackedFunctions, [], {
+      ...options,
+      limitWarn: !this.#registryLimitWarned,
+      onRegistryLimit: () => {
+        this.#registryLimitWarned = true;
+      },
+    });
   }
 
   /**
@@ -84,7 +114,11 @@ export class FunctionManager {
    * @returns Proxy function that forwards calls to remote side
    */
   private _createProxyFunction(fnId: string): Function {
-    return (...args: unknown[]) => this._callRemoteFunction(fnId, args);
+    const proxy: Function = (...args: unknown[]) => this._callRemoteFunction(fnId, args);
+    // When the stand-in is collected, release only this send's id.
+    // Without FinalizationRegistry nothing changes.
+    this.#finalizationRegistry?.register(proxy, fnId, proxy);
+    return proxy;
   }
 
   /**
@@ -108,18 +142,30 @@ export class FunctionManager {
       }, FUNCTION_CALL_TIMEOUT);
 
       this.#pendingFunctionCalls.set(callId, { reject, resolve, timeout });
+      const fail = (error: unknown) => {
+        clearTimeout(timeout);
+        this.#pendingFunctionCalls.delete(callId);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      };
 
-      const { serialized, transferables } = this.serialize(params);
-
-      this.#postMessage(
-        {
-          callId,
-          fnId,
-          params: serialized,
-          type: MessageEvent.FUNCTION_CALL,
-        },
-        transferables,
-      );
+      try {
+        const { serialized, transferables } = this.serialize(params);
+        if (
+          !this.#send(
+            {
+              callId,
+              fnId,
+              params: serialized,
+              type: MessageEvent.FUNCTION_CALL,
+            },
+            transferables,
+          )
+        ) {
+          fail(new Error(`Failed to send function call: ${fnId}`));
+        }
+      } catch (error) {
+        fail(error);
+      }
     });
   }
 
@@ -143,22 +189,45 @@ export class FunctionManager {
       // Serialize result (may contain functions)
       const { serialized, transferables } = this.serialize(result);
 
-      this.#postMessage(
-        {
-          callId,
-          result: serialized,
-          success: true,
-          type: MessageEvent.FUNCTION_RESPONSE,
-        },
-        transferables,
-      );
+      let answerSent = true;
+      try {
+        answerSent = this.#send(
+          {
+            callId,
+            result: serialized,
+            success: true,
+            type: MessageEvent.FUNCTION_RESPONSE,
+          },
+          transferables,
+        );
+      } catch {
+        answerSent = false;
+      }
+      if (!answerSent) {
+        // The answer cannot be sent: tell the caller now instead of
+        // leaving it to wait for the timeout.
+        try {
+          this.#send({
+            callId,
+            error: "Failed to send function response",
+            success: false,
+            type: MessageEvent.FUNCTION_RESPONSE,
+          });
+        } catch {
+          // The port itself is gone; nothing else can reach the caller.
+        }
+      }
     } catch (err) {
-      this.#postMessage({
-        callId,
-        error: err instanceof Error ? err.message : "Unknown error",
-        success: false,
-        type: MessageEvent.FUNCTION_RESPONSE,
-      });
+      try {
+        this.#send({
+          callId,
+          error: err instanceof Error ? err.message : "Unknown error",
+          success: false,
+          type: MessageEvent.FUNCTION_RESPONSE,
+        });
+      } catch {
+        // The port itself is gone; nothing else can reach the caller.
+      }
     }
   }
 
@@ -174,8 +243,11 @@ export class FunctionManager {
 
     if (success) {
       // Deserialize result (may contain functions from remote)
-      const deserializedResult = this.deserialize(result);
-      pending.resolve(deserializedResult);
+      try {
+        pending.resolve(this.deserialize(result));
+      } catch (error) {
+        pending.reject(error instanceof Error ? error : new Error(String(error)));
+      }
     } else {
       pending.reject(new Error(error || "Unknown error"));
     }

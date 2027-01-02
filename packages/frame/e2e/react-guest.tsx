@@ -3,6 +3,13 @@ import { frameSDK, useFrameSDK } from "@zomme/frame-react";
 import { createElement as h, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 
+// Measurement fixture for the e2e of a host function called with a
+// synthetic event: how many functions serializing that event registers.
+(window as unknown as Record<string, unknown>).__TEST_ENV__ = true;
+(window as unknown as Record<string, unknown>).__guestRegistrySize = () =>
+  (frameSDK as unknown as { __functionManager?: { __functionRegistry?: Map<unknown, unknown> } })
+    .__functionManager?.__functionRegistry?.size ?? -1;
+
 function Guest() {
   const { emit, isReady, on, props, sdkAvailable } = useFrameSDK<Record<string, unknown>>();
   const [events, setEvents] = useState<unknown[]>([]);
@@ -12,6 +19,24 @@ function Guest() {
     if (!sdkAvailable) return;
     frameSDK.register("echo", async (value: unknown) => value);
   }, [sdkAvailable]);
+
+  useEffect(() => {
+    // Fixture readout: the registry size after a call, without a rerender.
+    const update = () => {
+      const el = document.querySelector('[data-testid="guest-registry"]');
+      if (el) {
+        el.textContent = `registry: ${
+          (
+            frameSDK as unknown as {
+              __functionManager?: { __functionRegistry?: Map<unknown, unknown> };
+            }
+          ).__functionManager?.__functionRegistry?.size ?? -1
+        }`;
+      }
+    };
+    const timer = setInterval(update, 100);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     return on("from-host", (data) => setEvents((previous) => [...previous, data]));
@@ -55,6 +80,26 @@ function Guest() {
       "button",
       { type: "button", "data-testid": "call-save", onClick: () => void callSave() },
       "Call the host save function",
+    ),
+    h(
+      "button",
+      {
+        type: "button",
+        "data-testid": "save-direct",
+        onClick: props.save as (event: unknown) => Promise<unknown>,
+      },
+      "Call save with the click event",
+    ),
+    h(
+      "p",
+      { "data-testid": "guest-registry" },
+      `registry: ${
+        (
+          frameSDK as unknown as {
+            __functionManager?: { __functionRegistry?: Map<unknown, unknown> };
+          }
+        ).__functionManager?.__functionRegistry?.size ?? -1
+      }`,
     ),
     h("h2", null, "Props received from the host"),
     h(
