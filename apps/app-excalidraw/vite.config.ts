@@ -33,7 +33,7 @@ export default defineConfig({
     // The page that the browser tests put the drawing in (e2e/host.ts): never in the
     // build that an app takes.
     rollupOptions: process.env.E2E
-      ? { input: { guest: "./index.html", host: "./e2e/host.html" } }
+      ? { input: { guest: "./index.html", host: "./e2e/host.html", lab: "./e2e/lab.html" } }
       : undefined,
   },
 });

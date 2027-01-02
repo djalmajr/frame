@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Drawing lab</title>
+    <style>
+      body { margin: 0; height: 100vh; display: grid; grid-template-columns: 320px 1fr; font: 14px system-ui; }
+      aside { overflow: auto; padding: 12px; border-right: 1px solid #ccc; }
+      button, select { display: block; width: 100%; margin: 4px 0; padding: 6px; text-align: left; }
+      h1 { font-size: 16px; margin: 0 0 8px; }
+      h2 { font-size: 14px; margin: 16px 0 4px; }
+      ul { margin: 0; padding-left: 18px; }
+      #board { position: relative; }
+    </style>
+  </head>
+  <body>
+    <aside aria-label="Lab">
+      <h1>Drawing lab</h1>
+      <p>The board on the right edits one file. The list below always shows what the file has.</p>
+
+      <h2>The assistant</h2>
+      <button id="assistant-add">The assistant adds a diagram</button>
+      <button id="assistant-selection">The assistant replaces what is selected</button>
+      <button id="assistant-all">The assistant replaces the whole drawing</button>
+      <button id="assistant-wrong">The assistant sends a diagram with an error</button>
+
+      <h2>Another program</h2>
+      <button id="other-adds">Another program adds a green rectangle to the file</button>
+      <button id="other-removes">Another program removes the last shape of the file</button>
+      <button id="other-replaces">Another program replaces the file with two circles</button>
+      <button id="other-empties">Another program empties the file</button>
+
+      <h2>The board</h2>
+      <button id="reopen">Close the board and open the file again</button>
+      <label>
+        Saving
+        <select id="saving">
+          <option value="fast">Saves at once</option>
+          <option value="slow">Takes 3 seconds to save</option>
+          <option value="refuses">Does not save</option>
+        </select>
+      </label>
+
+      <h2>In the file</h2>
+      <p>Background: <output id="background"></output></p>
+      <p>Grid: <output id="grid"></output></p>
+      <p><output id="count"></output></p>
+      <ul id="shapes" aria-label="Shapes in the file"></ul>
+
+      <h2>Last thing that happened</h2>
+      <p role="status" id="last" data-testid="last">The board is opening</p>
+    </aside>
+    <main id="board" aria-label="Board"></main>
+    <script type="module" src="/e2e/lab.ts"></script>
+  </body>
+</html>
