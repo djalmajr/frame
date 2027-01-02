@@ -50,11 +50,13 @@
 		"lint:types": "bun tsc --noEmit",
 		"lint": "bun run lint:format && bun run lint:types",
 		"test": "bun test --preload ./tests/test-setup.ts",
+		"explore": "bunx e2e explore --config e2e.explore.config.ts",
 		"test:e2e": "bunx e2e run tests/e2e",
 		"playground": "bash e2e/serve.sh",
 		"test:tear": "tear test tests/conversation.tear.ts --runs 200"
 	},
 	"devDependencies": {
+		"@ai-sdk/openai-compatible": "3.0.106",
 		"@angular/common": "^21.0.0",
 		"@angular/compiler": "^21.1.0",
 		"@angular/core": "^21.0.0",

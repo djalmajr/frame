@@ -287,6 +287,17 @@ window.__host = {
   errors,
 };
 
+// What a person types can be wrong: the page says it, and sends nothing.
+const readJson = (selector: string, whenEmpty: string): { value: any } | undefined => {
+  try {
+    return { value: JSON.parse($<HTMLInputElement>(selector).value || whenEmpty) };
+  } catch (error) {
+    errors.push({ message: `Not sent, this is not JSON: ${(error as Error).message}` });
+    render("host-errors", errors);
+    return undefined;
+  }
+};
+
 $("#mount").addEventListener("click", () => mount());
 $("#mount-second").addEventListener("click", () => mountSecond());
 $("#remove").addEventListener("click", () => frame?.remove());
@@ -306,9 +317,11 @@ $("#set-property").addEventListener("click", () => {
   if (frame) (frame as unknown as Record<string, unknown>).count = Number($("#count-input").value);
 });
 $("#emit").addEventListener("click", () => {
+  const data = readJson("#event-data", "null");
+  if (!data) return;
   (frame as unknown as { emit: (n: string, d?: unknown) => void })?.emit(
     $("#event-name").value,
-    JSON.parse($("#event-data").value || "null"),
+    data.value,
   );
 });
 $("#emit-callback").addEventListener("click", () => {
@@ -327,7 +340,8 @@ $("#emit-buffer").addEventListener("click", () => {
   );
 });
 $("#call-fn").addEventListener("click", () => {
-  void callGuest($("#fn-name").value, ...JSON.parse($("#fn-args").value || "[]"));
+  const args = readJson("#fn-args", "[]");
+  if (args) void callGuest($("#fn-name").value, ...[args.value].flat());
 });
 
 mount();
