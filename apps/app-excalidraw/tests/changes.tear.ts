@@ -87,10 +87,22 @@ function changed(canvas: Canvas, change: Change, version: number): Canvas {
 const page = host<Page, Act, void, ReturnType<typeof snapshot>>({
   clock: "virtual",
   open: async (ctx) => {
-    const start: Canvas = { background: COLORS[0], shapes: [{ id: "a", version: 1, x: 1 }] };
+    const start: Canvas = {
+      background: COLORS[0],
+      gridSize: 20,
+      gridStep: 5,
+      gridModeEnabled: false,
+      shapes: [{ id: "a", version: 1, x: 1 }],
+    };
     const it = {
       clock: ctx.clock,
-      canvas: { background: COLORS[0], shapes: [] },
+      canvas: {
+        background: COLORS[0],
+        gridSize: 20,
+        gridStep: 5,
+        gridModeEnabled: false,
+        shapes: [],
+      },
       file: start,
       before: [],
       isSilent: false,
@@ -199,7 +211,11 @@ function show(it: Page) {
   const isChosen =
     mine !== undefined && mine.value === it.canvas.background && mine.value !== it.file.background;
   it.isSilent = isChosen && it.version % 2 === 1;
-  it.canvas = it.sync.load(it.file.shapes, it.isSilent ? undefined : it.file.background, new Set());
+  it.canvas = it.sync.load(
+    it.file.shapes,
+    it.isSilent ? {} : { background: it.file.background },
+    new Set(),
+  );
   it.before = [];
   for (const [key, deed] of it.person) deed.isKnown ||= deed.value === valueIn(it.file, key);
   it.sync.changed(it.canvas, false);

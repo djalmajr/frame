@@ -1,10 +1,12 @@
 import { describe, expect, it } from "bun:test";
 import {
   contentOfScene,
+  departureFor,
   isSameContent,
   mergeScene,
   newDiagram,
   picturesToSave,
+  withGoneShapes,
   type Shape,
   withUniqueIds,
 } from "../src/scene";
@@ -224,5 +226,95 @@ describe("the pictures that go to the file", () => {
   it("are the ones that a shape uses again", () => {
     const pasted = [shape("b", { fileId: "left" })];
     expect(picturesToSave(pictures, pasted, departures)).toEqual({ used: 1, unused: 2, left: 3 });
+  });
+
+  it("a picture gone in the first departure is not counted again in the second", () => {
+    const first = departureFor(["unused"], new Set(), [shape("old")], [shape("new")], []);
+    expect(first).toEqual({ pictures: new Set(["unused"]), shapes: new Set(["old"]) });
+    // The second replacement, with no undo between: the first departure still
+    // keeps the picture away, so there is no new departure for it.
+    expect(
+      departureFor(["unused"], new Set(), [shape("new")], [shape("newer")], [first!]),
+    ).toBeUndefined();
+    // After an undo, the shapes of the first departure are back: it leaves again.
+    expect(departureFor(["unused"], new Set(), [shape("old")], [shape("newer")], [first!])).toEqual(
+      {
+        pictures: new Set(["unused"]),
+        shapes: new Set(["old"]),
+      },
+    );
+  });
+
+  it("a picture whose shapes came back leaves again; one still away does not", () => {
+    const first = departureFor(["unused"], new Set(), [shape("old")], [shape("new")], []);
+    const second = departureFor(
+      ["unused", "other"],
+      new Set(),
+      [shape("new")],
+      [shape("mid")],
+      [first!],
+    );
+    expect(second).toEqual({ pictures: new Set(["other"]), shapes: new Set(["new"]) });
+    // The shapes of the first departure are back, and the second one is not:
+    // "unused" leaves again, "other" is still away.
+    expect(
+      departureFor(
+        ["unused", "other"],
+        new Set(),
+        [shape("old")],
+        [shape("newer")],
+        [first!, second!],
+      ),
+    ).toEqual({
+      pictures: new Set(["unused"]),
+      shapes: new Set(["old"]),
+    });
+  });
+});
+
+describe("the shapes that a new scene takes away", () => {
+  const names = (shapes: readonly { id: string; isDeleted?: boolean }[]) =>
+    shapes.map(({ id, isDeleted }) => (isDeleted ? `(${id})` : id)).join(" ");
+  const canvas = [shape("a"), shape("b", { isDeleted: true }), shape("c")];
+
+  it("stay as deleted ones, each in its place, and what is shown is the new scene", () => {
+    for (const [next, all] of [
+      ["x y", "(a) (b) (c) x y"],
+      ["a c x", "a (b) c x"],
+      ["c x", "(a) (b) c x"],
+      ["a x", "a (b) (c) x"],
+      ["c a", "c a (b)"],
+      ["", "(a) (b) (c)"],
+    ]) {
+      const scene = withGoneShapes(
+        next
+          .split(" ")
+          .filter(Boolean)
+          .map((id) => shape(id)),
+        canvas,
+      );
+      expect(names(scene)).toBe(all);
+      expect(
+        scene
+          .filter(({ isDeleted }) => !isDeleted)
+          .map(({ id }) => id)
+          .join(" "),
+      ).toBe(next);
+      expect(new Set(scene.map(({ id }) => id)).size).toBe(scene.length);
+    }
+  });
+
+  it("have a new version, and one that was deleted before is the same object", () => {
+    const [a, b] = withGoneShapes([], canvas);
+    expect(a).toEqual({
+      ...canvas[0],
+      isDeleted: true,
+      version: Number(canvas[0].version) + 1,
+      versionNonce: expect.any(Number),
+    });
+    // The undo sees the change only by it.
+    expect(a.versionNonce).not.toBe(canvas[0].versionNonce);
+    expect(canvas[0].isDeleted).not.toBe(true);
+    expect(b).toBe(canvas[1]);
   });
 });

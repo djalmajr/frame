@@ -1,5 +1,5 @@
 // What the page tells the host, and when: without Excalidraw, React or the DOM.
-// What the host has is one list, of the shapes and the background of the canvas:
+// What the host has is one list, of the shapes and the settings of the canvas:
 // each one that is not the same there is news of the person.
 
 import { type Content, contentOfScene, isSameContent, mergeScene, type Shape } from "./scene";
@@ -16,16 +16,47 @@ const REPEAT_AFTER_MS = 1_000;
  *  the file on the disk is older. */
 const MAYBE_DROPPED_MS = 300;
 
-/** The place of the background in the list. No shape has this id. */
-const BACKGROUND = "\0background";
+/** The settings of the canvas, in the list of what the host has. No shape has these ids. */
+const SETTINGS = [
+  {
+    key: "background",
+    id: "\0background",
+    valid: (value: unknown): value is string => typeof value === "string",
+  },
+  {
+    key: "gridSize",
+    id: "\0gridSize",
+    valid: (value: unknown): value is number => typeof value === "number" && Number.isFinite(value),
+  },
+  {
+    key: "gridStep",
+    id: "\0gridStep",
+    valid: (value: unknown): value is number => typeof value === "number" && Number.isFinite(value),
+  },
+  {
+    key: "gridModeEnabled",
+    id: "\0gridModeEnabled",
+    valid: (value: unknown): value is boolean => typeof value === "boolean",
+  },
+] as const;
+
+type SettingKey = (typeof SETTINGS)[number]["key"];
+
+const textOf = (value: unknown): string => JSON.stringify(value) ?? "undefined";
 
 export interface Canvas {
   background: string;
+  gridSize: unknown;
+  gridStep: unknown;
+  gridModeEnabled: unknown;
   shapes: readonly Shape[];
 }
 
-const contentOfCanvas = ({ background, shapes }: Canvas) =>
-  new Map<string, string>(contentOfScene(shapes)).set(BACKGROUND, background);
+const contentOfCanvas = (canvas: Canvas) => {
+  const content = new Map<string, string>(contentOfScene(canvas.shapes));
+  for (const { key, id } of SETTINGS) content.set(id, textOf(canvas[key]));
+  return content;
+};
 
 export function createSync(page: {
   /** What is on the canvas now. */
@@ -81,10 +112,15 @@ export function createSync(page: {
 
     /**
      * Takes a scene of the host, and gives what goes on the canvas: the scene, with
-     * what the person did that the host does not have yet. A scene with no background
-     * says nothing about it: the canvas keeps its own.
+     * what the person did that the host does not have yet. A scene that says nothing
+     * about a setting — no value, or one of another type, as a `null` grid of an old
+     * file — says nothing about it: the canvas keeps its own.
      */
-    load(shapes: readonly Shape[], background: string | undefined, inHand: ReadonlySet<string>) {
+    load(
+      shapes: readonly Shape[],
+      incoming: Partial<Record<SettingKey, unknown>>,
+      inHand: ReadonlySet<string>,
+    ) {
       clearTimeout(repeatTimer);
       const own = page.canvas();
       const recent = toldBefore.filter(({ at }) => at > Date.now() - MAYBE_DROPPED_MS);
@@ -96,11 +132,24 @@ export function createSync(page: {
         !here.has(id) &&
         there.has(id) &&
         contents.some((content) => content.get(id) === there.get(id));
-      // The person chose a background when it is not each one that the host may have.
-      const isChosen =
-        hasLoaded && contents.some((content) => content.get(BACKGROUND) !== own.background);
-      const next: Canvas & { shapes: Shape[] } = {
-        background: isChosen ? own.background : (background ?? own.background),
+      // A setting that the person chose is one that is not each one that the host may have.
+      const next: Record<SettingKey, unknown> = {} as Record<SettingKey, unknown>;
+      const toldValues = new Map<string, string>();
+      for (const { key, id, valid } of SETTINGS) {
+        const value = incoming[key];
+        const said = value !== undefined && valid(value) ? value : undefined;
+        const isChosen =
+          hasLoaded && contents.some((content) => content.get(id) !== textOf(own[key]));
+        next[key] = isChosen ? own[key] : (said ?? own[key]);
+        toldValues.set(id, textOf(said ?? own[key]));
+        // The person chose one, and the scene does not say which one the host has: any is news.
+        if (said === undefined && isChosen) toldValues.delete(id);
+      }
+      const nextCanvas: Canvas & { shapes: Shape[] } = {
+        background: next.background as string,
+        gridSize: next.gridSize,
+        gridStep: next.gridStep,
+        gridModeEnabled: next.gridModeEnabled,
         shapes: mergeScene(
           shapes.filter((shape) => !isDeleted(shape)),
           own.shapes,
@@ -109,13 +158,12 @@ export function createSync(page: {
         ),
       };
       // From here on the host has this scene; what the person did besides is news.
-      told = contentOfCanvas({ background: background ?? own.background, shapes });
-      // The person chose one, and the scene does not say which one the host has: any is news.
-      if (background === undefined && isChosen) told.delete(BACKGROUND);
+      told = new Map<string, string>(contentOfScene(shapes));
+      for (const [id, text] of toldValues) told.set(id, text);
       toldBefore = [];
       hasLoaded = true;
       loadedAt = Date.now();
-      return next;
+      return nextCanvas;
     },
   };
 }
