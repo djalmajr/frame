@@ -38,14 +38,7 @@ interface FrameProps {
  */
 export const Frame = React.forwardRef<HTMLElement, FrameProps>(
   (
-    {
-      src,
-      sandbox = "allow-scripts allow-same-origin",
-      onError,
-      onNavigate,
-      onReady,
-      ...props
-    },
+    { src, sandbox = "allow-scripts allow-same-origin", onError, onNavigate, onReady, ...props },
     ref,
   ) => {
     const elementRef = useRef<HTMLElement>(null);

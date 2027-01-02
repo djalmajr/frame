@@ -1,0 +1,80 @@
+name: checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  code:
+    name: Types, style, unit tests and Tear
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+      # The other packages read the declarations of `frame`, so the build comes first.
+      - run: bun run build --packages-only
+      - name: Types
+        run: |
+          for package in packages/*/; do
+            echo "::group::$package"
+            (cd "$package" && bunx tsc --noEmit)
+            echo "::endgroup::"
+          done
+      - name: Style
+        if: ${{ !cancelled() }}
+        run: bunx biome check . --diagnostic-level=error
+      - name: Unit tests
+        if: ${{ !cancelled() }}
+        run: |
+          bun run --cwd packages/frame test
+          bun run --cwd packages/frame-vue test
+          bun run --cwd apps/app-excalidraw test
+      - name: The conversation between host and page, in any order
+        if: ${{ !cancelled() }}
+        run: bun run --cwd packages/frame test:tear
+
+  browser:
+    name: Browser (${{ matrix.folder }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        folder: [packages/frame, apps/app-excalidraw]
+    defaults:
+      run:
+        working-directory: ${{ matrix.folder }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+        working-directory: .
+      - run: bunx e2e-web install chromium --with-deps
+      - run: bunx e2e run tests/e2e --reporter list,junit
+      - name: Keep the report of a failure
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-${{ strategy.job-index }}
+          path: |
+            ${{ matrix.folder }}/.e2e/report.json
+            ${{ matrix.folder }}/.e2e/results
+            ${{ matrix.folder }}/.e2e/logs
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 7

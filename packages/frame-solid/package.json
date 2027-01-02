@@ -8,6 +8,9 @@
 	"exports": {
 		".": "./dist/index.js"
 	},
+	"files": [
+		"dist"
+	],
 	"scripts": {
 		"build": "bun build src/index.ts --outdir dist --target browser --format esm --external solid-js --external 'solid-js/*' --external '@zomme/frame' --external '@zomme/frame/*' && tsc --emitDeclarationOnly",
 		"dev": "bun build src/index.ts --outdir dist --target browser --format esm --external solid-js --external 'solid-js/*' --external '@zomme/frame' --external '@zomme/frame/*' --watch",
@@ -16,7 +19,7 @@
 		"lint": "bun run lint:format && bun run lint:types"
 	},
 	"peerDependencies": {
-		"@zomme/frame": "workspace:*",
+		"@zomme/frame": "^1.3.0",
 		"solid-js": "^1.9.0"
 	},
 	"devDependencies": {

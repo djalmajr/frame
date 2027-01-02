@@ -99,6 +99,7 @@ export function useRouteSync(
   }, [props.pathname, currentPath, navigate]);
 
   // Reset flag when navigation completes (currentPath changes)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the path is what starts it, not what it reads
   useEffect(() => {
     if (isNavigatingFromShell.current) {
       isNavigatingFromShell.current = false;

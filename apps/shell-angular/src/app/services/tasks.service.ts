@@ -19,10 +19,21 @@ export interface TaskStats {
 })
 export class TasksService {
   private readonly taskTitles = [
-    "Code Review", "Bug Fix", "Documentation", "Refactoring",
-    "Design System", "API Integration", "Performance Optimization",
-    "Security Audit", "Unit Tests", "E2E Tests", "Feature Implementation",
-    "Database Migration", "UI/UX Improvements", "Code Cleanup", "Tech Debt",
+    "Code Review",
+    "Bug Fix",
+    "Documentation",
+    "Refactoring",
+    "Design System",
+    "API Integration",
+    "Performance Optimization",
+    "Security Audit",
+    "Unit Tests",
+    "E2E Tests",
+    "Feature Implementation",
+    "Database Migration",
+    "UI/UX Improvements",
+    "Code Cleanup",
+    "Tech Debt",
   ];
 
   private readonly taskDescriptions = [
@@ -44,14 +55,43 @@ export class TasksService {
   ];
 
   private readonly priorities: Array<"high" | "medium" | "low"> = [
-    "high", "high", "medium", "medium", "medium", "low",
+    "high",
+    "high",
+    "medium",
+    "medium",
+    "medium",
+    "low",
   ];
 
   private _tasks = signal<Task[]>([
-    { completed: false, description: "Review pull requests", id: 1, priority: "high", title: "Code Review" },
-    { completed: true, description: "Fix bug in authentication", id: 2, priority: "high", title: "Bug Fix" },
-    { completed: false, description: "Update documentation", id: 3, priority: "medium", title: "Documentation" },
-    { completed: false, description: "Refactor legacy code", id: 4, priority: "low", title: "Refactoring" },
+    {
+      completed: false,
+      description: "Review pull requests",
+      id: 1,
+      priority: "high",
+      title: "Code Review",
+    },
+    {
+      completed: true,
+      description: "Fix bug in authentication",
+      id: 2,
+      priority: "high",
+      title: "Bug Fix",
+    },
+    {
+      completed: false,
+      description: "Update documentation",
+      id: 3,
+      priority: "medium",
+      title: "Documentation",
+    },
+    {
+      completed: false,
+      description: "Refactor legacy code",
+      id: 4,
+      priority: "low",
+      title: "Refactoring",
+    },
   ]);
   readonly tasks = this._tasks.asReadonly();
 
@@ -94,7 +134,8 @@ export class TasksService {
 
   addRandomTask = (): Task => {
     const randomTitle = this.taskTitles[Math.floor(Math.random() * this.taskTitles.length)];
-    const randomDescription = this.taskDescriptions[Math.floor(Math.random() * this.taskDescriptions.length)];
+    const randomDescription =
+      this.taskDescriptions[Math.floor(Math.random() * this.taskDescriptions.length)];
     const randomPriority = this.priorities[Math.floor(Math.random() * this.priorities.length)];
 
     return this.addTask({
@@ -126,19 +167,41 @@ export class TasksService {
     const taskExists = this._tasks().some((t) => t.id === taskId);
     if (!taskExists) return undefined;
 
-    this._tasks.update((tasks) =>
-      tasks.map((t) => (t.id === taskId ? { ...t, ...updates } : t))
-    );
+    this._tasks.update((tasks) => tasks.map((t) => (t.id === taskId ? { ...t, ...updates } : t)));
 
     return this._tasks().find((t) => t.id === taskId);
   };
 
   refreshTasks = (): { success: boolean; tasksLoaded: number } => {
     this._tasks.set([
-      { completed: false, description: "Review pull requests", id: 1, priority: "high", title: "Code Review" },
-      { completed: true, description: "Fix bug in authentication", id: 2, priority: "high", title: "Bug Fix" },
-      { completed: false, description: "Update documentation", id: 3, priority: "medium", title: "Documentation" },
-      { completed: false, description: "Refactor legacy code", id: 4, priority: "low", title: "Refactoring" },
+      {
+        completed: false,
+        description: "Review pull requests",
+        id: 1,
+        priority: "high",
+        title: "Code Review",
+      },
+      {
+        completed: true,
+        description: "Fix bug in authentication",
+        id: 2,
+        priority: "high",
+        title: "Bug Fix",
+      },
+      {
+        completed: false,
+        description: "Update documentation",
+        id: 3,
+        priority: "medium",
+        title: "Documentation",
+      },
+      {
+        completed: false,
+        description: "Refactor legacy code",
+        id: 4,
+        priority: "low",
+        title: "Refactoring",
+      },
     ]);
     return { success: true, tasksLoaded: this._tasks().length };
   };

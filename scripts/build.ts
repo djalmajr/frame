@@ -97,14 +97,16 @@ async function runCommand(
 async function buildPackages(watch: boolean): Promise<RunCommandResult[]> {
   console.log(`\n🔨 ${watch ? "Watch mode" : "Building"} packages...\n`);
 
-  const promises = PACKAGES.map((pkg) => {
+  const start = (pkg: string) => {
     const name = pkg.split("/")[1];
     const command = watch ? "dev" : "build";
 
     return runCommand(pkg, "bun", ["run", command], name, watch);
-  });
+  };
 
-  const results = await Promise.all(promises);
+  // The others read the declarations of `frame`: in a new clone there are none yet.
+  const [frame, ...others] = PACKAGES;
+  const results = [await start(frame), ...(await Promise.all(others.map(start)))];
 
   if (!watch) {
     console.log("\n✅ All packages built successfully!\n");
