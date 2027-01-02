@@ -49,12 +49,14 @@
 		"lint:format": "bun biome check --write",
 		"lint:types": "bun tsc --noEmit",
 		"lint": "bun run lint:format && bun run lint:types",
-		"test": "bun test --preload ./tests/test-setup.ts"
+		"test": "bun test --preload ./tests/test-setup.ts",
+		"test:tear": "tear test tests/conversation.tear.ts --runs 200"
 	},
 	"dependencies": {
 		"flatted": "^3.3.1"
 	},
 	"devDependencies": {
+		"@anomaly/tear": "^0.3.1",
 		"@happy-dom/global-registrator": "^20.3.0",
 		"happy-dom": "^20.3.0",
 		"typescript": "^5.3.3"
