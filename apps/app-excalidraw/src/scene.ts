@@ -194,6 +194,67 @@ export function withUniqueIds(shapes: readonly Shape[]): Shape[] {
   return result;
 }
 
+/**
+ * The departure of a replacement, or none when no picture leaves. A picture that an
+ * earlier departure still keeps away — none of its shapes is back on the canvas — is
+ * not counted again: it would go with the shapes of this one, and come back only when
+ * those go, while it should come back when the shapes of the earlier one come back.
+ * A picture whose shapes came back leaves again.
+ */
+export function departureFor(
+  canvasFiles: readonly string[],
+  keep: ReadonlySet<string>,
+  before: readonly Shape[],
+  next: readonly Shape[],
+  departures: readonly Departure[],
+): Departure | undefined {
+  const kept = contentOfScene(next);
+  const beforeIds = new Set(before.map(({ id }) => id));
+  const stillAway = (id: string) =>
+    departures.some(
+      (departure) =>
+        departure.pictures.has(id) &&
+        ![...departure.shapes].some((shapeId) => beforeIds.has(shapeId)),
+    );
+  const left = canvasFiles.filter((id) => !keep.has(id) && !stillAway(id));
+  if (left.length === 0) return undefined;
+  return {
+    pictures: new Set(left),
+    shapes: new Set([...beforeIds].filter((id) => !kept.has(id))),
+  };
+}
+
+/** The undo sees that a shape changed only by its `versionNonce`. */
+export const withNewNonce = (shape: Shape): Shape => ({
+  ...shape,
+  versionNonce: Math.floor(Math.random() * 2 ** 31),
+});
+
+/**
+ * `next` with what the canvas had and `next` does not, as deleted shapes, each one in its
+ * place. Excalidraw orders the shapes by their `index`. Without the old ones on the canvas
+ * the new shapes get the same indexes, and an undo then puts some of the old ones below
+ * the others. `canvas` has the deleted shapes too: an undo can bring them back.
+ */
+export function withGoneShapes(next: readonly Shape[], canvas: readonly Shape[]): Shape[] {
+  const kept = new Set(next.map(({ id }) => id));
+  /** The shapes that go after each one of `next`, and the ones before all of them. */
+  const goneAfter = new Map<string | undefined, Shape[]>([[undefined, []]]);
+  let place = goneAfter.get(undefined)!;
+  for (const shape of canvas) {
+    if (kept.has(shape.id)) goneAfter.set(shape.id, (place = []));
+    else if (shape.isDeleted) place.push(shape);
+    else
+      place.push(
+        withNewNonce({ ...shape, isDeleted: true, version: Number(shape.version ?? 0) + 1 }),
+      );
+  }
+  return [
+    ...goneAfter.get(undefined)!,
+    ...next.flatMap((shape) => [shape, ...(goneAfter.get(shape.id) ?? [])]),
+  ];
+}
+
 /** Pictures that left the file, with the shapes that left together with them. */
 export interface Departure {
   pictures: ReadonlySet<string>;

@@ -13,13 +13,16 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   contentOfScene,
   type Departure,
+  departureFor,
   isSameContent,
   newDiagram,
   picturesToSave,
   type Shape,
+  withGoneShapes,
+  withNewNonce,
   withUniqueIds,
 } from "./scene";
-import { createSync } from "./sync";
+import { type Author, createSync } from "./sync";
 
 interface Scene {
   appState?: Record<string, unknown>;
@@ -27,6 +30,10 @@ interface Scene {
   /** Binary blobs backing image elements (Excalidraw's top-level `files` map),
    *  keyed by fileId. Must round-trip or images reopen broken. */
   files?: Record<string, unknown>;
+  /** In a scene of the host: whether the assistant wrote it. "disk" is anybody else. */
+  from?: "assistant" | "disk";
+  /** In a report to the host: who made the change. */
+  by?: Author;
 }
 
 /**
@@ -181,9 +188,7 @@ function restitchBoundary(
  *  outside can have another shape with the same one. */
 function withNewNonces(next: readonly Shape[], canvas: readonly Shape[]): Shape[] {
   const mine = new Set(canvas);
-  return next.map((shape) =>
-    mine.has(shape) ? shape : { ...shape, versionNonce: Math.floor(Math.random() * 2 ** 31) },
-  );
+  return next.map((shape) => (mine.has(shape) ? shape : withNewNonce(shape)));
 }
 
 interface ExcalidrawFrameProps {
@@ -203,8 +208,8 @@ interface ExcalidrawFrameProps {
  * before that waits.
  *
  * Save: the guest does NOT own persistence/debounce. It pushes the current scene
- * to the host via `props.save` when its shapes or its background are not the ones the
- * host has: the scene of the last load, as `restoreElements` left it, or the last one sent. So a
+ * to the host via `props.save` when its shapes or its settings (background and grid)
+ * are not the ones the host has: the scene of the last load, as `restoreElements` left it, or the last one sent. So a
  * load is never written back, however late the editor reports it, and a stroke is
  * never taken for a load, however early it is drawn.
  *
@@ -226,17 +231,30 @@ export function App() {
 
   const [sync] = useState(() =>
     createSync({
-      canvas: () => ({
-        background: apiRef.current.getAppState().viewBackgroundColor,
-        shapes: apiRef.current.getSceneElements(),
-      }),
-      save: () => {
+      canvas: () => {
+        const appState = apiRef.current.getAppState();
+        return {
+          background: appState.viewBackgroundColor,
+          gridSize: appState.gridSize,
+          gridStep: appState.gridStep,
+          gridModeEnabled: appState.gridModeEnabled,
+          shapes: apiRef.current.getSceneElements(),
+        };
+      },
+      save: (by) => {
         const api = apiRef.current;
-        void propsRef.current.save?.({
-          appState: { viewBackgroundColor: api.getAppState().viewBackgroundColor },
+        const appState = api.getAppState();
+        return propsRef.current.save?.({
+          appState: {
+            viewBackgroundColor: appState.viewBackgroundColor,
+            gridSize: appState.gridSize,
+            gridStep: appState.gridStep,
+            gridModeEnabled: appState.gridModeEnabled,
+          },
           elements: api.getSceneElements(),
           // Persist image blobs alongside elements so images survive a reopen.
           files: picturesToSave(api.getFiles(), api.getSceneElements(), departures.current),
+          by,
         });
       },
     }),
@@ -245,14 +263,14 @@ export function App() {
   /** The canvas goes to `next`, and the file keeps only `pictures`. */
   const leavePictures = useCallback((next: readonly Shape[], pictures: ReadonlySet<string>) => {
     const api = apiRef.current;
-    const left = Object.keys(api.getFiles()).filter((id) => !pictures.has(id));
-    if (left.length === 0) return;
-    const kept = contentOfScene(next);
-    const before: Shape[] = api.getSceneElements();
-    departures.current.push({
-      pictures: new Set(left),
-      shapes: new Set(before.map(({ id }) => id).filter((id) => !kept.has(id))),
-    });
+    const departure = departureFor(
+      Object.keys(api.getFiles()),
+      pictures,
+      api.getSceneElements(),
+      next,
+      departures.current,
+    );
+    if (departure) departures.current.push(departure);
   }, []);
 
   /** Puts `next` on the canvas in place of what it has: as one step of the undo, or
@@ -261,7 +279,10 @@ export function App() {
     const { IMMEDIATELY, NEVER } = CaptureUpdateAction;
     apiRef.current.updateScene({
       captureUpdate: undo === "step" ? IMMEDIATELY : NEVER,
-      elements: next,
+      elements:
+        undo === "step"
+          ? withGoneShapes(next, apiRef.current.getSceneElementsIncludingDeleted())
+          : next,
     });
   }, []);
 
@@ -287,16 +308,30 @@ export function App() {
     const inHand = new Set<string>(
       [editingTextElement, multiElement, newElement].filter(Boolean).map(({ id }) => id),
     );
-    const { background, shapes: merged } = sync.load(
+    const {
+      background,
+      gridSize,
+      gridStep,
+      gridModeEnabled,
+      shapes: merged,
+    } = sync.load(
       restored,
-      scene.appState?.viewBackgroundColor as string | undefined,
+      {
+        background: scene.appState?.viewBackgroundColor,
+        gridSize: scene.appState?.gridSize,
+        gridStep: scene.appState?.gridStep,
+        gridModeEnabled: scene.appState?.gridModeEnabled,
+      },
       inHand,
     );
     const next = first ? merged : withNewNonces(merged, canvas);
 
     // What the assistant drew, and the drawing without it.
     const now = contentOfScene(canvas);
-    const diagram = newDiagram(raw, restored, now);
+    const diagram =
+      scene.from === "disk"
+        ? { isWholeFile: false, shapes: new Set<string>() }
+        : newDiagram(raw, restored, now);
     const isStep = !first && (diagram.isWholeFile || diagram.shapes.size > 0);
     const rest = diagram.isWholeFile ? canvas : next.filter(({ id }) => !diagram.shapes.has(id));
 
@@ -311,7 +346,13 @@ export function App() {
     if (files.length > 0) api.addFiles(files);
     leavePictures(next, pictures);
     api.updateScene({
-      appState: { ...scene.appState, viewBackgroundColor: background },
+      appState: {
+        ...scene.appState,
+        viewBackgroundColor: background,
+        gridSize,
+        gridStep,
+        gridModeEnabled,
+      },
       captureUpdate: CaptureUpdateAction.NEVER,
     });
     const base = isStep ? rest : next;
@@ -358,6 +399,8 @@ export function App() {
         return { ok: false, mode, added: 0, removed: 0, error: "Mermaid produced no shapes" };
       }
 
+      // What the person did until now goes first, as it is theirs.
+      sync.send();
       const current = (api.getSceneElements?.() ?? []) as AnyElement[];
       const selectedIds: Record<string, true> =
         (api.getAppState?.()?.selectedElementIds as Record<string, true>) ?? {};
@@ -420,7 +463,7 @@ export function App() {
       api.scrollToContent?.(placed as never, { fitToContent: true, animate: true });
       // Persist immediately (don't wait on the coalesced onChange) so a quick
       // tab switch right after generating can't drop it.
-      sync.send();
+      sync.send("assistant");
 
       return { ok: true, mode: effectiveMode, added: placed.length, removed };
     },
@@ -455,7 +498,13 @@ export function App() {
   const handleChange = useCallback(
     (
       shapes: readonly any[],
-      appState: { cursorButton: "down" | "up"; viewBackgroundColor: string },
+      appState: {
+        cursorButton: "down" | "up";
+        viewBackgroundColor: string;
+        gridSize?: unknown;
+        gridStep?: unknown;
+        gridModeEnabled?: unknown;
+      },
     ) => {
       const released = pointerWasDown.current && appState.cursorButton === "up";
       pointerWasDown.current = appState.cursorButton === "down";
@@ -464,7 +513,16 @@ export function App() {
         // Not here: the editor is still in the middle of its own update.
         queueMicrotask(applyWaiting);
       }
-      sync.changed({ background: appState.viewBackgroundColor, shapes }, released);
+      sync.changed(
+        {
+          background: appState.viewBackgroundColor,
+          gridSize: appState.gridSize,
+          gridStep: appState.gridStep,
+          gridModeEnabled: appState.gridModeEnabled,
+          shapes,
+        },
+        released,
+      );
     },
     [applyWaiting, sync],
   );
