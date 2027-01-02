@@ -141,7 +141,7 @@ type Act =
   | { op: "load"; f: number }
   | { op: "hello"; f: number }
   | { op: "initPage"; f: number }
-  | { op: "deliverInit"; f: number }
+  | { op: "deliverInit"; f: number; late: boolean }
   | { op: "dropInit"; f: number }
   | { op: "setAttr"; f: number; key: string }
   | { op: "setProp"; f: number; key: string; kind: "value" | "fn" | "buffer" }
@@ -485,11 +485,7 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
           // Deliver INITs until the frame reports ready, then drop the
           // rest: the SDK processes the first INIT it takes and ignores
           // the others, and a channel the frame never adopted is dead.
-          while (
-            s.sdk !== null &&
-            s.pendingInits.length > 0 &&
-            (!s.ready || s.readyEpoch !== s.epoch)
-          ) {
+          while (s.sdk !== null && s.pendingInits.length > 0 && !s.sdk.isInitialized) {
             deliverInit(s);
             await flush(rig);
           }
@@ -503,11 +499,7 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
         // A hello fired during the advances can have captured a fresh
         // INIT after the first pass: deliver those too.
         for (const s of rig.slots) {
-          while (
-            s.sdk !== null &&
-            s.pendingInits.length > 0 &&
-            (!s.ready || s.readyEpoch !== s.epoch)
-          ) {
+          while (s.sdk !== null && s.pendingInits.length > 0 && !s.sdk.isInitialized) {
             deliverInit(s);
             await flush(rig);
           }
@@ -553,7 +545,8 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
       }
       case "deliverInit": {
         if (slot?.sdk) deliverInit(slot);
-        await flush(rig);
+        // "late": the answer is still on its way when the next action comes.
+        if (!act.late) await flush(rig);
         return;
       }
       case "dropInit": {
@@ -1095,7 +1088,8 @@ export default test<Act, null, { conv: typeof conv }>({
       if ((!s.hasSdk || s.initOutcome === "error") && !s.tornDown && s.connected)
         choices.push(choice<Act>({ op: "initPage", f }, 3));
       if (s.pendingInits > 0) {
-        choices.push(choice<Act>({ op: "deliverInit", f }, 4));
+        choices.push(choice<Act>({ op: "deliverInit", f, late: false }, 4));
+        choices.push(choice<Act>({ op: "deliverInit", f, late: true }, 1));
         choices.push(choice<Act>({ op: "dropInit", f }, 1));
       }
       for (const key of [...VALUE_KEYS, ...ATTR_KEYS]) {

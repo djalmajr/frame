@@ -798,6 +798,21 @@ describe("FrameSDK", () => {
       expect(sent.filter((item) => item.message.type === MessageType.READY)).toHaveLength(1);
     });
 
+    it("opens on plain HTTP, where the browser has no randomUUID", async () => {
+      const { randomUUID } = crypto;
+      (crypto as { randomUUID?: unknown }).randomUUID = undefined;
+      try {
+        sdk.cleanup();
+        const { sent } = await initializeSdk();
+        sdk.register("save", () => 1);
+        const ready = sent.find((item) => item.message.type === MessageType.READY);
+        expect(ready?.message.page).toMatch(/^[0-9a-f]{32}$/);
+        expect(sent.at(-1)?.message.payload.data.save.__fn).toMatch(/^[0-9a-f]{32}$/);
+      } finally {
+        crypto.randomUUID = randomUUID;
+      }
+    });
+
     it("is another page for the host after a cleanup", async () => {
       const page = (sent: any[]) =>
         sent.find((item) => item.message.type === MessageType.READY)?.message.page;

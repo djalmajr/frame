@@ -1,6 +1,7 @@
 import { FUNCTION_REGISTRY_MAX_SIZE } from "../constants";
 import type { SerializedFunction } from "../types";
 import { createLogger } from "./logger";
+import { uuid } from "./uuid";
 
 const logger = createLogger("serialization");
 
@@ -215,7 +216,7 @@ export function serializeValue(
         );
         options.onRegistryLimit?.();
       }
-      const fnId = crypto.randomUUID();
+      const fnId = uuid();
       functionRegistry.set(fnId, input);
       trackedFunctions.add(fnId);
       assign({

@@ -649,6 +649,57 @@ describe("Frame", () => {
       expect(readyHandler).toHaveBeenCalledTimes(2);
     });
 
+    it("stays with the last page when the one before answers late", async () => {
+      const { iframe, load, posted } = await readyBeforeLoad();
+      load();
+      (frame as any).onSave = () => "saved";
+      hello(iframe.contentWindow, "page-2");
+      hello(iframe.contentWindow, "page-3");
+      expect(posted).toHaveLength(3);
+      const answer = (index: number) => {
+        const port = posted[index].transfer[0] as MessagePort;
+        childPorts.push(port);
+        const received: any[] = [];
+        port.onmessage = (event: any) => received.push(event.data);
+        port.postMessage({ loaded: false, page: `page-${index + 1}`, type: MessageType.READY });
+        return received;
+      };
+      // The page in the middle had answered before it went away.
+      const middle = answer(1);
+      await tick();
+      (frame as any).theme = "dark";
+      const last = answer(2);
+      await tick();
+      await tick();
+      expect(frame.isReady).toBe(true);
+      // The change that went to the page in the middle goes to the last one too.
+      expect(last).toEqual([{ payload: { theme: "dark" }, type: MessageType.PROPS_UPDATE }]);
+      // The function in the INIT of the last page still answers.
+      const { __fn } = posted[2].message.payload.onSave;
+      expect(frame.__manager.__functionRegistry.has(__fn)).toBe(true);
+      expect(frame.__manager.__functionRegistry.has(posted[1].message.payload.onSave.__fn)).toBe(
+        false,
+      );
+      const count = middle.length;
+      frame.emit("for-the-last");
+      await tick();
+      expect(last.at(-1)).toMatchObject({ name: "for-the-last" });
+      expect(middle).toHaveLength(count);
+    });
+
+    it("keeps the functions of one INIT only, however many were sent", async () => {
+      (frame as any)._initialize();
+      const { iframe, posted } = createMockIframe();
+      frame.__iframe = iframe as any;
+      (frame as any).onSave = () => "saved";
+      for (let i = 0; i < 9; i += 1) hello(iframe.contentWindow, "page-1");
+      const port = posted[8].transfer[0] as MessagePort;
+      childPorts.push(port);
+      port.postMessage({ loaded: false, page: "page-1", type: MessageType.READY });
+      await tick();
+      expect(frame.__manager.__functionRegistry.size).toBe(1);
+    });
+
     it("keeps a page that came after one without the SDK, through its own load", async () => {
       (frame as any)._initialize();
       const realIframe = frame.__iframe;
@@ -800,6 +851,29 @@ describe("Frame", () => {
   });
 
   describe("ready timeout (L6)", () => {
+    it("says nothing for an element that left before the time was over", () => {
+      const { clearTimeout: clear, setTimeout: set } = globalThis;
+      const waiting = new Map<number, () => void>();
+      let last = 0;
+      globalThis.setTimeout = ((callback: () => void) => {
+        waiting.set(++last, callback);
+        return last;
+      }) as never;
+      globalThis.clearTimeout = ((id: number) => waiting.delete(id)) as never;
+      try {
+        const handler = mock(() => {});
+        frame.addEventListener("error", handler);
+        (frame as any)._initialize();
+        frame.__iframe.dispatchEvent(new Event("load"));
+        expect(waiting.size).toBeGreaterThan(0);
+        frame.disconnectedCallback();
+        for (const callback of waiting.values()) callback();
+        expect(handler).not.toHaveBeenCalled();
+      } finally {
+        Object.assign(globalThis, { clearTimeout: clear, setTimeout: set });
+      }
+    });
+
     it("should emit error once when no READY comes within 10s of load", () => {
       const originalSet = globalThis.setTimeout;
       const originalClear = globalThis.clearTimeout;

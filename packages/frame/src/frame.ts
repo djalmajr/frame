@@ -16,9 +16,11 @@ const logger = createLogger("z-frame");
 interface InitAttempt {
   /** Sent at the load event: the page that takes it had loaded. */
   atLoad: boolean;
+  /** The functions in it. */
+  ids: Set<string>;
   port: MessagePort;
-  snapshot: Record<string, unknown>;
-  watermark: number;
+  /** What it carries: what is another value at READY goes after it. */
+  props: Record<string, unknown>;
 }
 
 /**
@@ -108,11 +110,9 @@ export class Frame extends HTMLElement {
   #loadHandler?: (event: Event) => void;
   #readyTimer?: ReturnType<typeof setTimeout>;
   #readyTimedOut = false;
-  // INITs sent for the current page but not yet answered with READY.
+  // INITs not answered with READY, in the order they were sent. A page takes one
+  // of those sent after it came: the answer to a later one is of a later page.
   #initAttempts = new Set<InitAttempt>();
-  // Changes made while not ready, flushed after the INIT the page took.
-  #pendingChanges: Array<{ key: string; seq: number; value: unknown }> = [];
-  #dirtySeq = 0;
 
   // Function call support
   #manager!: FunctionManager;
@@ -518,8 +518,9 @@ export class Frame extends HTMLElement {
     this.#port.onmessage = null;
     this.#port.close();
     this.#port = undefined as never;
-    // Pending calls fail at once; the next INIT registers the functions again.
-    this.#manager.cleanup();
+    // Pending calls fail at once. The functions of an INIT that the other page
+    // may have taken stay; the next INIT registers them again.
+    this.#manager.cleanup(new Set([...this.#initAttempts].flatMap(({ ids }) => [...ids])));
     this._registeredFunctions.clear();
   }
 
@@ -593,47 +594,20 @@ export class Frame extends HTMLElement {
     if (!contentWindow) return;
 
     const props = this._collectAllProps();
-    const { serialized, transferables } = this.#manager.serialize(props, {
+    const { ids, serialized, transferables } = this.#manager.serialize(props, {
       transferBuffers: false,
     });
 
     // Canal novo a cada envio (load + hello). O child processa apenas o 1º INIT
     // que recebe e responde READY naquela porta; adotamos essa porta abaixo.
-    // As demais tentativas ficam registradas até o READY adotar uma delas,
-    // para que mudanças feitas depois dela sejam enviadas uma vez só.
     const channel = new MessageChannel();
-    const attempt: InitAttempt = {
-      atLoad,
-      port: channel.port1,
-      snapshot: { ...props },
-      watermark: this.#dirtySeq,
-    };
+    const attempt: InitAttempt = { atLoad, ids, port: channel.port1, props };
     this.#initAttempts.add(attempt);
     channel.port1.onmessage = (event) => {
       try {
         const data = event.data as { loaded?: boolean; page?: string; type?: string } | null;
         if (data?.type === MessageEvent.READY) {
-          if (this.#ready) return; // duplicado: as outras portas já fecharam
-          this.#port = channel.port1;
-          this.#pageId = data.page;
-          // The SDK up to 1.3.0 does not say it.
-          this.#pageLoaded = data.loaded ?? attempt.atLoad;
-          for (const other of [...this.#initAttempts]) {
-            if (other !== attempt) {
-              other.port.onmessage = null;
-              other.port.close();
-              this.#initAttempts.delete(other);
-            }
-          }
-          this.#initAttempts.delete(attempt);
-          if (this.#readyTimer) {
-            clearTimeout(this.#readyTimer);
-            this.#readyTimer = undefined;
-          }
-          this.#ready = true;
-          this.#readyAt = Date.now();
-          this._flushPendingChanges(attempt);
-          this._dispatchLocalEvent("ready");
+          if (this.#port !== channel.port1) this._adopt(attempt, data);
           return;
         }
         // Só a porta adotada fala com o host depois do READY.
@@ -655,30 +629,46 @@ export class Frame extends HTMLElement {
     );
   }
 
-  // Enviar só o que mudou depois do INIT que a página tomou.
-  private _flushPendingChanges(attempt?: InitAttempt): void {
-    if (!this.#port) return;
-    const entries = this.#pendingChanges.filter(
-      (entry) => !attempt || entry.seq > attempt.watermark,
-    );
-    this.#pendingChanges = [];
-    const lastByKey = new Map<string, unknown>();
-    for (const entry of entries) lastByKey.set(entry.key, entry.value);
-    const updates: Record<string, unknown> = {};
-    for (const [key, value] of lastByKey) {
-      if (!attempt || value !== attempt.snapshot[key]) updates[key] = value;
+  /** The page that took this INIT is ready: the conversation is on its port. */
+  private _adopt(attempt: InitAttempt, data: { loaded?: boolean; page?: string }): void {
+    // A page that reloads twice: the one in the middle had answered first.
+    if (this.#ready) this._resetForNewPage();
+    for (const other of this.#initAttempts) {
+      if (other === attempt) break;
+      this._dropAttempt(other);
     }
-    if (Object.keys(updates).length === 0) return;
-    const { serialized, transferables } = this.#manager.serialize(updates, {
-      transferBuffers: false,
-    });
-    this._sendToIframe(
-      {
-        type: MessageEvent.PROPS_UPDATE,
-        payload: serialized,
-      },
-      transferables,
-    );
+    this.#initAttempts.delete(attempt);
+    this.#port = attempt.port;
+    this.#pageId = data.page;
+    // The SDK up to 1.3.0 does not say it.
+    this.#pageLoaded = data.loaded ?? attempt.atLoad;
+    if (this.#readyTimer) {
+      clearTimeout(this.#readyTimer);
+      this.#readyTimer = undefined;
+    }
+    this.#ready = true;
+    this.#readyAt = Date.now();
+    this._sendChangesSince(attempt.props);
+    this._dispatchLocalEvent("ready");
+  }
+
+  private _dropAttempt(attempt: InitAttempt): void {
+    attempt.port.onmessage = null;
+    attempt.port.close();
+    this.#manager.releaseAll(attempt.ids);
+    this.#initAttempts.delete(attempt);
+  }
+
+  /** Sends what has another value now than in the INIT that the page took. */
+  private _sendChangesSince(sent: Record<string, unknown>): void {
+    const now = this._collectAllProps();
+    const updates: Record<string, unknown> = {};
+    for (const key of new Set([...Object.keys(sent), ...Object.keys(now)])) {
+      if (now[key] === sent[key]) continue;
+      // As the update of an attribute that is taken out.
+      updates[key] = key in now || this._propValues.has(key) ? now[key] : null;
+    }
+    if (Object.keys(updates).length > 0) this._sendPropUpdate(updates);
   }
 
   /**
@@ -689,15 +679,8 @@ export class Frame extends HTMLElement {
    * @param updates - Object with prop keys and new values
    */
   _sendPropUpdate(updates: Record<string, unknown>): void {
-    if (!this.#ready || !this.#port) {
-      // Before READY there is no adopted port: record the change and
-      // flush what is newer than the INIT the page took, once READY lands.
-      for (const [key, value] of Object.entries(updates)) {
-        this.#dirtySeq += 1;
-        this.#pendingChanges.push({ key, seq: this.#dirtySeq, value });
-      }
-      return;
-    }
+    // Before READY: what changed since the INIT goes right after it.
+    if (!this.#ready || !this.#port) return;
 
     const { serialized, transferables } = this.#manager.serialize(updates, {
       transferBuffers: false,
@@ -753,7 +736,6 @@ export class Frame extends HTMLElement {
           this.#readyTimer = undefined;
         }
         this.#ready = true;
-        this._flushPendingChanges();
         this._dispatchLocalEvent("ready");
         break;
 
@@ -972,11 +954,7 @@ export class Frame extends HTMLElement {
     }
 
     // Clean up port and handlers
-    for (const attempt of [...this.#initAttempts]) {
-      attempt.port.onmessage = null;
-      attempt.port.close();
-    }
-    this.#initAttempts.clear();
+    for (const attempt of this.#initAttempts) this._dropAttempt(attempt);
     if (this.#port) {
       this.#port.onmessage = null;
       this.#port.close();
@@ -1001,7 +979,6 @@ export class Frame extends HTMLElement {
     // the next INIT carries them, including what was set while out.
     this.#manager?.cleanup();
     this._registeredFunctions?.clear();
-    this.#pendingChanges = [];
     this.#iframe?.remove();
     this.#iframe = undefined as never;
 

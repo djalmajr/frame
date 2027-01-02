@@ -3,6 +3,7 @@ import { FunctionManager } from "./helpers/function-manager";
 import { createLogger } from "./helpers/logger";
 import { validateMessage } from "./helpers/message-validators";
 import { assertTestEnv } from "./helpers/test-guards";
+import { uuid } from "./helpers/uuid";
 import type {
   EventMessage,
   FrameProps,
@@ -33,7 +34,7 @@ const pageIds = () => window as unknown as Record<symbol, string | undefined>;
  */
 function pageId(): string {
   const ids = pageIds();
-  ids[PAGE_KEY] ??= crypto.randomUUID();
+  ids[PAGE_KEY] ??= uuid();
   return ids[PAGE_KEY];
 }
 

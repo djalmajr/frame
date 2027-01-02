@@ -142,6 +142,32 @@ describe("FunctionManager send failure (V8)", () => {
   });
 });
 
+describe("a property with a function, set again and again", () => {
+  it("leaves the functions that the page still has, and no other", async () => {
+    let page: FunctionManager;
+    const host: FunctionManager = new FunctionManager(((message: { fnId: string }) => {
+      void message;
+      return true;
+    }) as never);
+    page = new FunctionManager(((message: { fnId: string; type: string }) => {
+      if (message.type === MessageEvent.FUNCTION_RELEASE) host.releaseFunction(message.fnId);
+      return true;
+    }) as never);
+    const props: { onSave?: unknown } = {};
+    const set = () => {
+      for (let i = 0; i < 50; i += 1)
+        props.onSave = page.deserialize(host.serialize(() => i).serialized);
+    };
+    set();
+    for (let i = 0; i < 5; i += 1) {
+      Bun.gc(true);
+      await tick();
+    }
+    expect(props.onSave).toBeTypeOf("function");
+    expect(host.__functionRegistry.size).toBeLessThan(5);
+  });
+});
+
 describe("a message that does not go out", () => {
   const refusing = () => new FunctionManager((() => false) as never);
 

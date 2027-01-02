@@ -2,6 +2,7 @@ import { FUNCTION_CALL_TIMEOUT, MessageEvent } from "../constants";
 import type { PostMessageFn } from "../types";
 import { deserializeValue, serializeValue } from "./serialization";
 import { assertTestEnv } from "./test-guards";
+import { uuid } from "./uuid";
 
 interface PendingFunctionCall {
   reject: (reason?: unknown) => void;
@@ -85,15 +86,11 @@ export class FunctionManager {
     value: unknown,
     options?: { transferBuffers?: boolean },
   ): {
+    /** The functions that this message registers. */
+    ids: Set<string>;
     serialized: unknown;
     transferables: Transferable[];
   } {
-    const { serialized, transferables } = this.#serializeWithIds(value, options);
-    return { serialized, transferables };
-  }
-
-  /** As `serialize`, with the ids of the functions that this message registers. */
-  #serializeWithIds(value: unknown, options?: { transferBuffers?: boolean }) {
     const ids = new Set<string>();
     try {
       const sent = serializeValue(value, this.#functionRegistry, ids, [], {
@@ -106,13 +103,13 @@ export class FunctionManager {
       for (const id of ids) this.#trackedFunctions.add(id);
       return { ...sent, ids };
     } catch (error) {
-      this.#releaseAll(ids);
+      this.releaseAll(ids);
       throw error;
     }
   }
 
-  /** A message that did not go out: nobody on the other side can release these. */
-  #releaseAll(ids: Iterable<string>): void {
+  /** A message that nobody got: the other side cannot release these. */
+  releaseAll(ids: Iterable<string>): void {
     for (const id of ids) this.releaseFunction(id);
   }
 
@@ -152,7 +149,7 @@ export class FunctionManager {
    * @throws Error if call times out or remote function throws
    */
   private _callRemoteFunction(fnId: string, params: unknown[]): Promise<unknown> {
-    const callId = crypto.randomUUID();
+    const callId = uuid();
 
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
@@ -163,14 +160,14 @@ export class FunctionManager {
       this.#pendingFunctionCalls.set(callId, { reject, resolve, timeout });
       let ids: Iterable<string> = [];
       const fail = (error: unknown) => {
-        this.#releaseAll(ids);
+        this.releaseAll(ids);
         clearTimeout(timeout);
         this.#pendingFunctionCalls.delete(callId);
         reject(error instanceof Error ? error : new Error(String(error)));
       };
 
       try {
-        const { ids: registered, serialized, transferables } = this.#serializeWithIds(params);
+        const { ids: registered, serialized, transferables } = this.serialize(params);
         ids = registered;
         if (
           !this.#send(
@@ -209,7 +206,7 @@ export class FunctionManager {
       const result = await fn(...args);
 
       // Serialize result (may contain functions)
-      const { ids, serialized, transferables } = this.#serializeWithIds(result);
+      const { ids, serialized, transferables } = this.serialize(result);
 
       let answerSent = true;
       try {
@@ -226,7 +223,7 @@ export class FunctionManager {
         answerSent = false;
       }
       if (!answerSent) {
-        this.#releaseAll(ids);
+        this.releaseAll(ids);
         // The answer cannot be sent: tell the caller now instead of
         // leaving it to wait for the timeout.
         try {
@@ -296,8 +293,10 @@ export class FunctionManager {
    *
    * CRITICAL: Clears ALL pending function call timeouts to prevent memory leaks.
    * Must be called when destroying the frame or parent component.
+   *
+   * @param keep - Functions of messages that may still be answered
    */
-  cleanup(): void {
+  cleanup(keep: Set<string> = new Set()): void {
     // Clear ALL pending timeouts and reject pending calls
     for (const [_callId, pending] of this.#pendingFunctionCalls) {
       clearTimeout(pending.timeout);
@@ -306,7 +305,8 @@ export class FunctionManager {
     this.#pendingFunctionCalls.clear();
 
     // Clear registries
-    this.#functionRegistry.clear();
-    this.#trackedFunctions.clear();
+    for (const id of [...this.#functionRegistry.keys(), ...this.#trackedFunctions]) {
+      if (!keep.has(id)) this.releaseFunction(id);
+    }
   }
 }

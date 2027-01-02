@@ -438,7 +438,7 @@ gantt
 ```
 
 > [!NOTE]
-> The red "Unsafe Window" represents the period where the frame is not yet ready. Operations during this time will fail or be queued.
+> The red "Unsafe Window" represents the period where the frame is not yet ready. A change of a property waits for it, and an event or a call of the host is not sent.
 
 Changes made before `__READY__` are not lost: attributes and
 properties set after the `__INIT__` the page took are sent once
@@ -450,7 +450,7 @@ missing port, timeout) can be called again.
 
 ### Before Ready
 
-Operations attempted before the frame is ready will fail or be ignored:
+A property set before the frame is ready arrives with it. An event of the host is ignored, and a function of the page cannot be called, until then:
 
 ```typescript
 const frame = document.createElement('z-frame');
