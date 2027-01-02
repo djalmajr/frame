@@ -55,7 +55,14 @@
 		"test:tear": "tear test tests/conversation.tear.ts --runs 200"
 	},
 	"devDependencies": {
+		"@angular/common": "^21.0.0",
+		"@angular/compiler": "^21.1.0",
+		"@angular/core": "^21.0.0",
+		"@angular/platform-browser": "^21.0.0",
+		"@angular/router": "^21.0.0",
+		"rxjs": "^7.0.0",
 		"@e2e-dev/web": "0.17.2",
+		"@zomme/frame-angular": "workspace:*",
 		"@zomme/frame-react": "workspace:*",
 		"@zomme/frame-solid": "workspace:*",
 		"@zomme/frame-vue": "workspace:*",

@@ -26,6 +26,14 @@ const vueRoutes: RoutesFixture = {
   initialPath: "/vue-routes-guest.html",
 };
 
+const angularRoutes: RoutesFixture = {
+  page: "/angular-routes-host.html",
+  statusId: "angular-routes-status",
+  navId: "angular-routes-navigations",
+  globalName: "__angularRoutesHost",
+  initialPath: "/angular-routes-guest.html",
+};
+
 const openRoutes = async (fixture: RoutesFixture, { app, browser, screen }: any) => {
   await app.open(fixture.page);
   await expect(screen.getByTestId(fixture.statusId)).toHaveText("ready", { timeout: 20_000 });
@@ -205,6 +213,7 @@ const runRoutes = (name: string, fixture: RoutesFixture) => {
 
 runRoutes("react routes", reactRoutes);
 runRoutes("vue routes", vueRoutes);
+runRoutes("angular routes", angularRoutes);
 
 // Vue only: the host path is followed through the guest's router guards
 // before the person navigates.
@@ -236,6 +245,42 @@ describe("vue routes guards", () => {
     expect(await navigationCount(screen, vueRoutes)).toBe(0);
     await guestFrame(browser).getByRole("button", "Navigate to /settings").tap();
     await expect(screen.getByTestId(vueRoutes.navId)).toContainText('"/settings"', {
+      timeout: 10_000,
+    });
+    await expectGuestPath(browser, "/settings");
+  });
+});
+
+// Angular only: the host path is followed through the guest's router guards
+// before the person navigates.
+describe("angular routes guards", () => {
+  test("the host sends a path the router redirects, then the person navigates", async ({
+    app,
+    browser,
+    screen,
+  }: any) => {
+    await openRoutes(angularRoutes, { app, browser, screen });
+    await setPathname(angularRoutes, browser, "/blocked");
+    await expectGuestPath(browser, "/about");
+    expect(await navigationCount(screen, angularRoutes)).toBe(0);
+    await guestFrame(browser).getByRole("button", "Navigate to /settings").tap();
+    await expect(screen.getByTestId(angularRoutes.navId)).toContainText('"/settings"', {
+      timeout: 10_000,
+    });
+    await expectGuestPath(browser, "/settings");
+  });
+
+  test("the host sends a path the router refuses, then the person navigates", async ({
+    app,
+    browser,
+    screen,
+  }: any) => {
+    await openRoutes(angularRoutes, { app, browser, screen });
+    await setPathname(angularRoutes, browser, "/refused");
+    await expectGuestPath(browser, angularRoutes.initialPath);
+    expect(await navigationCount(screen, angularRoutes)).toBe(0);
+    await guestFrame(browser).getByRole("button", "Navigate to /settings").tap();
+    await expect(screen.getByTestId(angularRoutes.navId)).toContainText('"/settings"', {
       timeout: 10_000,
     });
     await expectGuestPath(browser, "/settings");

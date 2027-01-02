@@ -113,6 +113,14 @@ export function provideFrameSDK(config: FrameSDKConfig = {}): EnvironmentProvide
             const frameSDKService = injector.get(FrameSDKService);
             await frameSDKService.initialize(config.expectedOrigin, config.timeout);
 
+            // initialize() catches its own failure and reports it through
+            // sdkAvailable, so a standalone page reaches this branch
+            // instead of the catch below.
+            if (!frameSDKService.sdkAvailable) {
+              config.onStandalone?.();
+              return;
+            }
+
             // Setup router sync if enabled and router is available
             if (config.routerSync !== false && router) {
               const unsubscribe = setupRouterSync(router);

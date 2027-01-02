@@ -40,6 +40,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           bun run --cwd packages/frame test
+          bun run --cwd packages/frame-angular test
           bun run --cwd packages/frame-vue test
           bun run --cwd apps/app-excalidraw test
       - name: The conversation between host and page, in any order
