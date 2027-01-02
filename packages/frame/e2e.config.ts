@@ -1,6 +1,10 @@
 import { web } from "@e2e-dev/web";
 import { defineConfig } from "e2e";
 
+// E2E_BROWSER=webkit or firefox; each one clones messages and runs frames in
+// its own way, and desktop applications on Linux and macOS use WebKit.
+const browser = (process.env.E2E_BROWSER || "chromium") as "chromium" | "firefox" | "webkit";
+
 // The host pages on port 4321, with the guest pages on 4322 (another origin),
 // both served by e2e/serve.sh after building the packages as published.
 export default defineConfig({
@@ -11,7 +15,7 @@ export default defineConfig({
   targets: [
     {
       name: "host",
-      engine: web({ viewport: { width: 1280, height: 900 } }),
+      engine: web({ browser, viewport: { width: 1280, height: 900 } }),
       app: {
         url: "http://127.0.0.1:4321",
         command: {

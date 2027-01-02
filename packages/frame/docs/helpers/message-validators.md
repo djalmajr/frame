@@ -161,5 +161,4 @@ private _handleMessage(event: MessageEvent) {
 
 ## Related
 
-* **Type Guards**: See [Type Guards](./type-guards.md) for runtime type checking
 * **Source Code**: `src/helpers/message-validators.ts`

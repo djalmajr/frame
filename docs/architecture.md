@@ -13,8 +13,7 @@ micro-fe/
 │       │   ├── constants.ts            # Message types
 │       │   └── helpers/
 │       │       ├── function-manager.ts # Function serialization/RPC
-│       │       ├── serialization.ts    # Value serialization
-│       │       └── string-utils.ts     # String helpers
+│       │       └── serialization.ts    # Value serialization
 │       ├── tests/                      # Test files
 │       ├── docs/                       # Documentation
 │       └── dist/                       # Build outputs

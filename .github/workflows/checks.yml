@@ -48,13 +48,19 @@ jobs:
         run: bun run --cwd packages/frame test:tear
 
   browser:
-    name: Browser (${{ matrix.folder }})
+    name: Browser (${{ matrix.folder }}, ${{ matrix.browser }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        folder: [packages/frame, apps/app-excalidraw]
+        include:
+          - { folder: packages/frame, browser: chromium }
+          - { folder: packages/frame, browser: webkit }
+          - { folder: packages/frame, browser: firefox }
+          - { folder: apps/app-excalidraw, browser: chromium }
+    env:
+      E2E_BROWSER: ${{ matrix.browser }}
     defaults:
       run:
         working-directory: ${{ matrix.folder }}
@@ -65,7 +71,7 @@ jobs:
           bun-version: 1.5.0
       - run: bun install --frozen-lockfile
         working-directory: .
-      - run: bunx e2e-web install chromium --with-deps
+      - run: bunx e2e-web install ${{ matrix.browser }} --with-deps
       - run: bunx e2e run tests/e2e --reporter list,junit
       - name: Keep the report of a failure
         if: ${{ failure() }}

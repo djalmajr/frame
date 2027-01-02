@@ -125,8 +125,8 @@ packages/frame/
 │       ├── logger.ts             # Logging utilities
 │       ├── message-validators.ts # Message validation
 │       ├── serialization.ts      # Data serialization
-│       ├── string-utils.ts       # String utilities
-│       └── type-guards.ts        # Type guard functions
+│       ├── test-guards.ts        # Checks of the type of a value
+│       └── uuid.ts               # Ids of messages and functions
 ├── tests/                        # Test files
 ├── docs/                         # Documentation
 ├── package.json
