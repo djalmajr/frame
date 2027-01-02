@@ -49,14 +49,25 @@
 		"lint:format": "bun biome check --write",
 		"lint:types": "bun tsc --noEmit",
 		"lint": "bun run lint:format && bun run lint:types",
-		"test": "bun test --preload ./tests/test-setup.ts"
+		"test": "bun test --preload ./tests/test-setup.ts",
+		"test:e2e": "bunx e2e run tests/e2e",
+		"playground": "bash e2e/serve.sh"
 	},
 	"dependencies": {
 		"flatted": "^3.3.1"
 	},
 	"devDependencies": {
+		"@e2e-dev/web": "0.17.2",
+		"@zomme/frame-react": "workspace:*",
+		"@zomme/frame-solid": "workspace:*",
 		"@happy-dom/global-registrator": "^20.3.0",
+		"@types/react": "^18.3.18",
+		"@types/react-dom": "^18.3.5",
+		"e2e": "0.26.1",
 		"happy-dom": "^20.3.0",
+		"react": "^18.3.1",
+		"react-dom": "^18.3.1",
+		"solid-js": "^1.9.11",
 		"typescript": "^5.3.3"
 	}
 }

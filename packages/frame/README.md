@@ -184,6 +184,18 @@ element.theme = 'dark'
 5. **Hot reload ready** - Dynamic attribute updates without page reload
 6. **Minimal overhead** - Lightweight Web Component, no heavy dependencies
 
+## E2E and playground
+
+The `e2e/` folder holds small host and guest pages that use the package as
+published (`dist`), served on two ports so the guest has another origin. The
+pages are a playground as well: each control says what it does, and the lists
+show what each side received.
+
+```bash
+bun run playground   # host on http://127.0.0.1:4321, guest on http://127.0.0.1:4322
+bun run test:e2e    # the browser tests in tests/e2e
+```
+
 ## Browser Support
 
 * Chrome/Edge 89+
