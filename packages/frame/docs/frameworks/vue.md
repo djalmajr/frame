@@ -47,6 +47,13 @@ The `Frame` component:
 * Manages lifecycle and cleanup
 * Supports all standard HTML attributes and custom properties
 
+`class`, `style`, `id`, `data-*` and `aria-*` stay on the `<z-frame>`
+element as Vue puts them. The page also receives them as text, as with a
+raw `<z-frame>`: the element collects its attributes into the page's
+props. Every other attribute or property is assigned to the element as a
+JavaScript property, so it reaches the page with its type. `api-url` and
+`apiUrl` are one property.
+
 ### Using the Web Component Directly
 
 You can also use the native web component directly:

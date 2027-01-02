@@ -5,7 +5,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
@@ -16,7 +15,7 @@ const work = mkdtempSync(join(root, ".tmp", "pack-"));
 
 afterAll(() => {
   rmSync(work, { recursive: true, force: true });
-  GlobalRegistrator.unregister();
+  if (registeredHere) GlobalRegistrator.unregister();
 });
 
 const run = (args: string[], cwd: string) => {
@@ -32,9 +31,16 @@ const run = (args: string[], cwd: string) => {
 let tarball = "";
 let extracted = "";
 
+let registeredHere = false;
 beforeAll(() => {
-  // @zomme/frame registers a custom element at import time.
-  GlobalRegistrator.register();
+  // @zomme/frame registers a custom element at import time. The test
+  // preload may already have registered the globals.
+  try {
+    GlobalRegistrator.register();
+    registeredHere = true;
+  } catch {
+    // Already registered by the preload.
+  }
   // A fresh dist, so a stale asset from an earlier build cannot hide a
   // missing one.
   rmSync(join(root, "dist"), { recursive: true, force: true });
@@ -83,7 +89,17 @@ describe("npm pack", () => {
     expect(typeof mod.useFrameSDK).toBe("function");
     const manifest = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8")) as {
       files?: string[];
+      dependencies?: Record<string, string>;
+      peerDependencies?: Record<string, string>;
     };
     expect(manifest.files).toContain("dist");
+    // npm does not understand workspace: ranges; the packed manifest
+    // must only carry ranges npm can install.
+    for (const section of [manifest.dependencies, manifest.peerDependencies]) {
+      for (const [name, range] of Object.entries(section ?? {})) {
+        expect(range, `${name} in ${JSON.stringify(section)}`).not.toContain("workspace:");
+      }
+    }
+    expect(manifest.peerDependencies?.["@zomme/frame"]).toBe("^1.3.0");
   });
 });

@@ -163,6 +163,26 @@ describe("vue host and guest", () => {
     expect(html).toBe("vue-host-frame|the-frame|host|frame");
   });
 
+  test("an event with two words reaches both handlers", async ({ app, browser, screen }) => {
+    await openReady(app, browser, screen);
+    await guestFrame(browser).getByRole("button", "Emit a route-change event").tap();
+    await expect(screen.getByTestId("vue-events")).toContainText('"route": "home"', {
+      timeout: 10_000,
+    });
+    await expect(screen.getByTestId("vue-events")).toContainText('"routeChangeSecond"', {
+      timeout: 10_000,
+    });
+  });
+
+  test("the first load happens once, and allow arrives", async ({ app, browser, screen }) => {
+    await openReady(app, browser, screen);
+    await expect(guestFrame(browser).getByTestId("guest-loads")).toHaveText("1", {
+      timeout: 10_000,
+    });
+    const props = await guestFrame(browser).getByTestId("guest-props").textContent();
+    expect(props).toContain('"allow": "microphone"');
+  });
+
   test("taking a property out reaches the guest", async ({ app, browser, screen }) => {
     await openReady(app, browser, screen);
     await screen.getByRole("button", "Remove the user").tap();

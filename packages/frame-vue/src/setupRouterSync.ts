@@ -1,5 +1,5 @@
 import { frameSDK } from "@zomme/frame/sdk";
-import type { Router } from "vue-router";
+import { type Router, START_LOCATION } from "vue-router";
 
 /**
  * Options for router synchronization
@@ -21,11 +21,12 @@ export interface RouterSyncOptions {
  *   SDK is initializing.
  * - Emits 'navigate' events to parent when Vue router navigates.
  *
- * Whether a navigation came from the parent is decided by the path, as in
- * `useRouteSync` of `@zomme/frame-react`: the path the parent last sent is
- * remembered, and the navigation that completes it is not emitted back.
- * A navigation of the person is always told, even right after one of the
- * host.
+ * Whether a navigation came from the parent is decided by the path: a
+ * navigation that ended came from the host when its path, or the path it
+ * was redirected from, is the last one the host sent and is still waited
+ * for. Every other navigation that ended is told to the host. A
+ * navigation that failed tells nothing and changes nothing. No count, no
+ * timer.
  *
  * @param router - Vue Router instance
  * @returns Cleanup function that unsubscribes from the SDK and the router
@@ -48,10 +49,8 @@ export interface RouterSyncOptions {
  * ```
  */
 export function setupRouterSync(router: Router, _options: RouterSyncOptions = {}): () => void {
-  let isInitialNavigation = true;
-  // Parent navigations still to complete. While this is positive, the
-  // next completed navigation is the parent's own.
-  let parentNavigations = 0;
+  // The last path the host sent and the router has not settled on yet.
+  let awaitedPath: string | undefined;
   let lastEmittedPath = router.currentRoute.value.path;
 
   const normalize = (pathname: string): string =>
@@ -62,17 +61,8 @@ export function setupRouterSync(router: Router, _options: RouterSyncOptions = {}
     const path = normalize(pathname);
     // Already on this path: nothing to do, and nothing to emit.
     if (router.currentRoute.value.path === path) return;
-    parentNavigations += 1;
-    void router.replace(path).then(
-      () => {
-        // afterEach consumes the count first; this only clears a stale one.
-        if (parentNavigations > 0) parentNavigations -= 1;
-      },
-      () => {
-        // Refused by a guard: the navigation never happened.
-        if (parentNavigations > 0) parentNavigations -= 1;
-      },
-    );
+    awaitedPath = path;
+    void router.replace(path);
   };
 
   // Subscribing stores the handler before initialize() resolves, so a
@@ -85,15 +75,24 @@ export function setupRouterSync(router: Router, _options: RouterSyncOptions = {}
   });
   followParentPath(frameSDK.props?.pathname);
 
-  const unregisterRouterHook = router.afterEach((to) => {
-    if (isInitialNavigation) {
-      isInitialNavigation = false;
+  const unregisterRouterHook = router.afterEach((to, from, failure) => {
+    // A failed navigation tells nothing and changes nothing: the page did
+    // not move. Only a failure of the awaited host navigation settles it.
+    if (failure) {
+      if (to.path === awaitedPath) awaitedPath = undefined;
+      return;
+    }
+    // The first navigation: the one that starts from START_LOCATION.
+    if (from === START_LOCATION) {
       lastEmittedPath = to.path;
       return;
     }
-    // The navigation the parent asked for, including a redirect it led to.
-    if (parentNavigations > 0) {
-      parentNavigations -= 1;
+    // The navigation the host asked for, including a redirect it led to.
+    if (
+      awaitedPath !== undefined &&
+      (to.path === awaitedPath || to.redirectedFrom?.path === awaitedPath)
+    ) {
+      awaitedPath = undefined;
       lastEmittedPath = to.path;
       return;
     }

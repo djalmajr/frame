@@ -5,19 +5,26 @@
 // JavaScript property, so strings, numbers, booleans, objects and
 // functions reach the page with their type. `api-url` and `apiUrl` are
 // the same property: kebab-case keys are converted to camelCase.
+// `pathname` and `allow` are given to <z-frame> as attributes when they
+// are strings, so the element reads them when it connects; other values
+// go through the property path. Listeners (`on*`) are given to
+// <z-frame> as they came, and Vue wires them to the element.
 import "@zomme/frame";
-import { defineComponent, h, onMounted, onUnmounted, ref, watch } from "vue";
+import { defineComponent, h, onMounted, onUnmounted, onUpdated, ref } from "vue";
 
 const camelCase = (key: string): string =>
   key.replace(/-([a-z])/g, (_match, letter: string) => letter.toUpperCase());
 
-// Kept on the element by Vue, never sent to the page.
+// Kept on the element by Vue, never assigned as properties.
 const isHtmlAttr = (key: string): boolean =>
   key === "class" ||
   key === "style" ||
   key === "id" ||
   key.startsWith("data-") ||
   key.startsWith("aria-");
+
+// Given to <z-frame> as attributes when strings.
+const isAttributeProp = (key: string): boolean => key === "pathname" || key === "allow";
 
 const Frame = defineComponent({
   name: "Frame",
@@ -41,6 +48,7 @@ const Frame = defineComponent({
       const current = new Set<string>();
       for (const [key, value] of Object.entries(attrs)) {
         if (key.startsWith("on") || isHtmlAttr(key)) continue;
+        if (isAttributeProp(key) && typeof value === "string") continue;
         const name = camelCase(key);
         current.add(name);
         (element as unknown as Record<string, unknown>)[name] = value;
@@ -55,13 +63,10 @@ const Frame = defineComponent({
       for (const name of current) applied.add(name);
     };
 
-    const refreshListeners = () => {
+    onMounted(() => {
+      syncPropsToElement();
       const element = elementRef.value;
       if (!element) return;
-      for (const [event, handler] of listeners) {
-        element.removeEventListener(event, handler);
-      }
-      listeners.length = 0;
       for (const name of ["ready", "navigate", "error"] as const) {
         // emit() invokes the parent's onReady/onNavigate/onError props.
         const handler = ((event: Event) => {
@@ -70,23 +75,6 @@ const Frame = defineComponent({
         element.addEventListener(name, handler);
         listeners.push([name, handler]);
       }
-      // Custom event handlers (on*) listen on the element itself.
-      for (const [key, value] of Object.entries(attrs)) {
-        if (
-          key.startsWith("on") &&
-          typeof value === "function" &&
-          !["onReady", "onNavigate", "onError"].includes(key)
-        ) {
-          const eventName = key.slice(2).toLowerCase();
-          element.addEventListener(eventName, value as EventListener);
-          listeners.push([eventName, value as EventListener]);
-        }
-      }
-    };
-
-    onMounted(() => {
-      syncPropsToElement();
-      refreshListeners();
     });
 
     onUnmounted(() => {
@@ -98,28 +86,34 @@ const Frame = defineComponent({
       listeners.length = 0;
     });
 
-    watch(
-      () => attrs,
-      () => {
-        syncPropsToElement();
-        refreshListeners();
-      },
-      { deep: true },
-    );
+    // Every update, as the React component's dependency-less effect:
+    // attrs is not reactive, so a deep watch on it would not see the
+    // changes that matter. Nested changes that re-render the parent
+    // land here too.
+    onUpdated(() => {
+      syncPropsToElement();
+    });
 
     expose({ elementRef });
 
     return () => {
-      const htmlAttrs: Record<string, unknown> = {};
-      for (const [key, value] of Object.entries(attrs)) {
-        if (isHtmlAttr(key)) htmlAttrs[key] = value;
-      }
-      return h("z-frame", {
+      // Only what Vue must put on the element itself: listeners, HTML
+      // attributes and string pathname/allow. Everything else is a
+      // property, set by syncPropsToElement, so `api-url` and `apiUrl`
+      // stay one property and no kebab attribute lands on the element.
+      const renderProps: Record<string, unknown> = {
         ref: elementRef,
         src: props.src,
         sandbox: props.sandbox,
-        ...htmlAttrs,
-      });
+      };
+      for (const [key, value] of Object.entries(attrs)) {
+        if (key.startsWith("on") || isHtmlAttr(key)) {
+          renderProps[key] = value;
+        } else if (isAttributeProp(key) && typeof value === "string") {
+          renderProps[key] = value;
+        }
+      }
+      return h("z-frame", renderProps);
     };
   },
 });

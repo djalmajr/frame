@@ -21,10 +21,10 @@
 		"lint:format": "bun biome check --write",
 		"lint:types": "bun tsc --noEmit",
 		"lint": "bun run lint:format && bun run lint:types",
-		"test": "bun test"
+		"test": "bun test --preload ./tests/setup-dom.ts"
 	},
 	"peerDependencies": {
-		"@zomme/frame": "workspace:*",
+		"@zomme/frame": "^1.3.0",
 		"vue": "^3.0.0",
 		"vue-router": "^4.0.0"
 	},

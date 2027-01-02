@@ -146,6 +146,7 @@ const App = {
             ...(includeUser.value ? { user: user.value } : {}),
             save: save.value,
             enabled: true,
+            allow: "microphone",
             "api-url": "https://api.example.com",
             class: "vue-host-frame",
             id: "the-frame",
@@ -165,6 +166,14 @@ const App = {
             onHello: (event: CustomEvent) => {
               events.value = [...events.value, event.detail];
             },
+            onRouteChange: [
+              (event: CustomEvent) => {
+                events.value = [...events.value, { routeChange: event.detail }];
+              },
+              (event: CustomEvent) => {
+                events.value = [...events.value, { routeChangeSecond: event.detail }];
+              },
+            ],
           }),
         h("h2", null, "Events from the guest"),
         h("pre", { "data-testid": "vue-events" }, JSON.stringify(events.value, null, 2)),

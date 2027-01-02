@@ -3,6 +3,11 @@
 import { frameSDK, useFrameSDK } from "@zomme/frame-vue";
 import { createApp, h, onUnmounted, ref, watch } from "vue";
 
+// window.name survives a reload of the same browsing context, so it
+// counts how many times this guest document loaded.
+window.name = String(Number(window.name || "0") + 1);
+const loads = window.name;
+
 const Guest = {
   setup() {
     const { emit, isReady, on, props, sdkAvailable } = useFrameSDK<Record<string, unknown>>();
@@ -67,6 +72,15 @@ const Guest = {
           },
           "Navigate to /next",
         ),
+        h(
+          "button",
+          {
+            type: "button",
+            onClick: () => emit("route-change", { route: "home" }),
+          },
+          "Emit a route-change event",
+        ),
+        h("p", null, "Loads: ", h("span", { "data-testid": "guest-loads" }, loads)),
         h("h2", null, "Props received from the host"),
         h(
           "pre",
@@ -80,6 +94,7 @@ const Guest = {
               pathname: props.value.pathname,
               enabled: props.value.enabled,
               apiUrl: props.value.apiUrl,
+              allow: props.value.allow,
               keys: Object.keys(props.value).sort(),
             },
             null,
