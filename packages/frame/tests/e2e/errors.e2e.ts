@@ -12,39 +12,37 @@ const remountGood = async (browser: unknown, screen: unknown) => {
 };
 
 describe("errors", () => {
-  test(
-    "an address that does not exist raises the error event, and the host goes on",
-    {
-      tags: ["known-defect"],
-      fail: "missing address: a 404 loads, so no error event is raised and no ready timeout exists",
-    },
-    async ({ app, browser, screen }) => {
-      await app.open("/host.html");
-      await hostCall(
-        browser,
-        `window.__host.mount({ src: "http://127.0.0.1:4322", pathname: "/no-such-page.html" })`,
-      );
-      await expect(screen.getByTestId("host-errors")).toContainText("error", { timeout: 10_000 });
-      await remountGood(browser, screen);
-    },
-  );
+  test("an address that does not exist raises the error event, and the host goes on", async ({
+    app,
+    browser,
+    screen,
+  }) => {
+    await app.open("/host.html");
+    await hostCall(
+      browser,
+      `window.__host.mount({ src: "http://127.0.0.1:4322", pathname: "/no-such-page.html" })`,
+    );
+    await expect(screen.getByTestId("host-errors")).toContainText("did not become ready", {
+      timeout: 15_000,
+    });
+    await remountGood(browser, screen);
+  });
 
-  test(
-    "a page without the SDK raises the error event, and the host goes on",
-    {
-      tags: ["known-defect"],
-      fail: "no-SDK page: INIT is sent once on load, no ready timeout, no error event",
-    },
-    async ({ app, browser, screen }) => {
-      await app.open("/host.html");
-      await hostCall(
-        browser,
-        `window.__host.mount({ src: "http://127.0.0.1:4322", pathname: "/plain.html" })`,
-      );
-      await expect(screen.getByTestId("host-errors")).toContainText("error", { timeout: 10_000 });
-      await remountGood(browser, screen);
-    },
-  );
+  test("a page without the SDK raises the error event, and the host goes on", async ({
+    app,
+    browser,
+    screen,
+  }) => {
+    await app.open("/host.html");
+    await hostCall(
+      browser,
+      `window.__host.mount({ src: "http://127.0.0.1:4322", pathname: "/plain.html" })`,
+    );
+    await expect(screen.getByTestId("host-errors")).toContainText("did not become ready", {
+      timeout: 15_000,
+    });
+    await remountGood(browser, screen);
+  });
 
   test("sandbox without allow-same-origin does not initialize, and the host recovers", async ({
     app,

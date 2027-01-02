@@ -544,6 +544,167 @@ describe("Frame", () => {
     });
   });
 
+  describe("reload (L1)", () => {
+    it("should send INIT again on a second load and drop the old page", async () => {
+      const readyHandler = mock(() => {});
+      frame.addEventListener("ready", readyHandler);
+      (frame as any)._initialize();
+      const realIframe = frame.__iframe;
+      const { iframe, posted } = createMockIframe();
+      frame.__iframe = iframe as any;
+
+      realIframe.dispatchEvent(new Event("load"));
+      expect(posted).toHaveLength(1);
+      const childPort = posted[0].transfer[0] as MessagePort;
+      childPorts.push(childPort);
+      childPort.postMessage({ type: MessageType.READY });
+      await tick();
+      expect(frame.isReady).toBe(true);
+      expect(readyHandler).toHaveBeenCalledTimes(1);
+
+      const resolver = {
+        resolve: mock(() => {}),
+        reject: mock(() => {}),
+        timeout: setTimeout(() => {}, 1000),
+      };
+      frame.__manager.__pendingFunctionCalls.set("call-1", resolver);
+
+      // The page reloads: same iframe, second load.
+      realIframe.dispatchEvent(new Event("load"));
+      await tick();
+
+      expect(frame.isReady).toBe(false);
+      expect(resolver.reject).toHaveBeenCalled();
+      expect(posted).toHaveLength(2);
+      expect(posted[1].message.type).toBe(MessageType.INIT);
+      expect(posted[1].message.payload.src).toBe(SRC);
+    });
+
+    it("should ignore a CHILD_HELLO after ready", () => {
+      (frame as any)._initialize();
+      const { iframe, posted } = createMockIframe();
+      frame.__iframe = iframe as any;
+      frame.__ready = true;
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: { type: MessageType.CHILD_HELLO },
+          source: iframe.contentWindow,
+        } as any),
+      );
+      expect(posted).toHaveLength(0);
+    });
+  });
+
+  describe("reattach and move (L2)", () => {
+    it("should re-initialize when the element comes back, keeping props set while out", async () => {
+      document.body.append(frame);
+      await tick();
+      const first = frame.__iframe;
+      expect(first).toBeDefined();
+      (frame as any).theme = "dark";
+
+      frame.remove();
+      await tick();
+
+      document.body.append(frame);
+      await tick();
+
+      const second = frame.__iframe;
+      expect(second).not.toBe(first);
+      // A property set before leaving the document survives.
+      expect((frame as any)._collectAllProps().theme).toBe("dark");
+      expect(frame.isReady).toBe(false);
+
+      // And one set while out rides the next INIT.
+      frame.remove();
+      await tick();
+      (frame as any).theme = "while-out";
+      document.body.append(frame);
+      await tick();
+      expect((frame as any)._collectAllProps().theme).toBe("while-out");
+    });
+  });
+
+  describe("src change keeps props (L3)", () => {
+    it("should include dynamic properties in the new iframe INIT", () => {
+      (frame as any)._setupIframe();
+      (frame as any).theme = "dark";
+      frame.setAttribute("api-url", "https://api.example.com");
+      const first = frame.__iframe;
+
+      frame.src = "http://localhost:4000";
+
+      expect(frame.__iframe).not.toBe(first);
+      expect((frame as any)._collectAllProps().theme).toBe("dark");
+      expect((frame as any)._collectAllProps()["api-url"]).toBe("https://api.example.com");
+    });
+  });
+
+  describe("changes before READY (L4)", () => {
+    it("should flush a change made after INIT but before READY, once", async () => {
+      const { iframe, posted } = createMockIframe();
+      frame.__origin = SRC;
+      frame.__iframe = iframe as any;
+      (frame as any).theme = "light";
+      (frame as any)._sendInit();
+
+      expect(posted[0].message.payload.theme).toBe("light");
+
+      (frame as any).theme = "dark";
+      (frame as any)._setupAttributeObserver();
+      frame.setAttribute("api-url", "https://api.example.com");
+      await tick();
+
+      const childPort = posted[0].transfer[0] as MessagePort;
+      childPorts.push(childPort);
+      const received: any[] = [];
+      childPort.onmessage = (event: any) => received.push(event.data);
+      childPort.postMessage({ type: MessageType.READY });
+      await tick();
+
+      expect(frame.isReady).toBe(true);
+      const updates = received.filter((m) => m.type === MessageType.PROPS_UPDATE);
+      expect(updates).toHaveLength(1);
+      expect(updates[0].payload.theme).toBe("dark");
+      expect(updates[0].payload["api-url"]).toBe("https://api.example.com");
+    });
+  });
+
+  describe("ready timeout (L6)", () => {
+    it("should emit error once when no READY comes within 10s of load", () => {
+      const originalSet = globalThis.setTimeout;
+      const originalClear = globalThis.clearTimeout;
+      let readyCallback: (() => void) | undefined;
+      globalThis.setTimeout = ((cb: (...args: unknown[]) => void, ms?: number) => {
+        if (ms === 10000) {
+          readyCallback = cb as () => void;
+          return 999 as never;
+        }
+        return originalSet(cb as never, ms as never);
+      }) as typeof setTimeout;
+      try {
+        const { iframe } = createMockIframe();
+        frame.__origin = SRC;
+        frame.__iframe = iframe as any;
+        const handler = mock(() => {});
+        frame.addEventListener("error", handler);
+
+        (frame as any)._onIframeLoad();
+        expect(readyCallback).toBeDefined();
+        readyCallback!();
+        expect(handler).toHaveBeenCalledTimes(1);
+        expect((handler.mock.calls[0][0] as CustomEvent).detail.message).toContain(
+          "did not become ready",
+        );
+        readyCallback!();
+        expect(handler).toHaveBeenCalledTimes(1);
+      } finally {
+        globalThis.setTimeout = originalSet;
+        globalThis.clearTimeout = originalClear;
+      }
+    });
+  });
+
   describe("cleanup", () => {
     it("should clean up manager, iframe, and ready state on disconnect", async () => {
       const { iframe } = await connectChild();

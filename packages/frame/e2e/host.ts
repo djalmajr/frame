@@ -159,6 +159,11 @@ const callConcurrent = async () => {
   return { status: "ok", order };
 };
 
+let helloHook: (() => void) | undefined;
+window.addEventListener("message", (event) => {
+  if ((event.data as { type?: string } | null)?.type === "__CHILD_HELLO__") helloHook?.();
+});
+
 window.__host = {
   mount,
   mountSecond,
@@ -171,6 +176,9 @@ window.__host = {
       $("#slot-b").classList.add("show");
       $("#slot-b").append(frame);
     }
+  },
+  setHelloHook: (fn: () => void) => {
+    helloHook = fn;
   },
   setAttribute: (name: string, value: string) => frame?.setAttribute(name, value),
   setProp: (name: string, value: unknown) => {

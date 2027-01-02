@@ -82,7 +82,11 @@ export class FrameSDK {
 
   // Handler references for cleanup
   #portMessageHandler?: (event: MessageEvent) => void;
-  #beforeUnloadHandler?: () => void;
+  #pagehideHandler?: () => void;
+  // Emits and registrations made before initialize() completes, sent once
+  // the port is adopted (after READY, so the host has the port ready).
+  #pendingEmits: Array<{ data?: unknown; eventName: string }> = [];
+  #pendingRegistrations: Array<{ cancelled: boolean; fn: CallableFunction; name: string }> = [];
 
   // Flag to prevent processing multiple INIT messages
   #initialized = false;
@@ -184,13 +188,24 @@ export class FrameSDK {
         }
       };
 
-      // Setup timeout to prevent indefinite wait
-      timeoutId = setTimeout(() => {
+      const fail = (error: Error) => {
         stopHello();
+        if (timeoutId !== undefined) {
+          clearTimeout(timeoutId);
+          timeoutId = undefined;
+        }
         if (messageHandler) {
           window.removeEventListener("message", messageHandler);
         }
-        reject(
+        // A refused attempt leaves no state behind: a later initialize()
+        // starts from a fresh listener.
+        this.#initialized = false;
+        reject(error);
+      };
+
+      // Setup timeout to prevent indefinite wait
+      timeoutId = setTimeout(() => {
+        fail(
           new Error(
             `[frameSDK] Initialization timeout: INIT message not received within ${timeout}ms`,
           ),
@@ -198,81 +213,78 @@ export class FrameSDK {
       }, timeout);
 
       messageHandler = (event) => {
-        if (event.data.type === MessageEvent.INIT) {
-          stopHello();
-          // Clear timeout on successful INIT
-          if (timeoutId !== undefined) {
-            clearTimeout(timeoutId);
-          }
-
-          // Prevent race condition: only process first INIT message
-          if (this.#initialized) {
-            logger.warn("Ignoring duplicate INIT message");
-            return;
-          }
-
-          // Validate origin if expected origin is provided
-          if (expectedOrigin && event.origin !== expectedOrigin) {
-            console.error(
-              `[frameSDK] Origin validation failed. Expected: ${expectedOrigin}, Got: ${event.origin}`,
-            );
-            // Clean up event listener on failure to prevent memory leak
-            if (messageHandler) {
-              window.removeEventListener("message", messageHandler);
-            }
-            reject(new Error(`Origin mismatch: expected ${expectedOrigin}, got ${event.origin}`));
-            return;
-          }
-
-          // Mark as initialized immediately to prevent race condition
-          this.#initialized = true;
-
-          // INIT accepted: this listener's job is done. Removal happens here,
-          // not via { once: true } — `once` would drop the listener on the
-          // FIRST message of any kind (devtools, extensions, app traffic),
-          // killing the handshake before INIT ever arrives.
-          if (messageHandler) {
-            window.removeEventListener("message", messageHandler);
-          }
-
-          const message = event.data as InitMessage;
-          this.#parentOrigin = event.origin;
-
-          // Get MessagePort from the INIT message
-          // Validate array bounds before access to prevent runtime crash
-          if (!event.ports || event.ports.length === 0) {
-            logger.error("No MessagePort received in INIT message");
-            // Clean up event listener on failure to prevent memory leak
-            if (messageHandler) {
-              window.removeEventListener("message", messageHandler);
-            }
-            reject(new Error("No MessagePort received in INIT message"));
-            return;
-          }
-          this.#port = event.ports[0];
-
-          // Initialize function manager
-          this.#functionManager = new FunctionManager((msg, transferables = []) => {
-            this._sendToParent(msg, transferables);
-          });
-
-          // Deserialize props (may contain functions from parent)
-          this.props = this.#functionManager.deserialize(message.payload) as FrameProps;
-
-          // Setup message handler on the port (store reference for cleanup)
-          this.#portMessageHandler = this._handleMessage.bind(this);
-          this.#port.onmessage = this.#portMessageHandler;
-
-          // Setup cleanup on unload (store reference for cleanup)
-          this.#beforeUnloadHandler = () => {
-            this.cleanup();
-          };
-          window.addEventListener("beforeunload", this.#beforeUnloadHandler);
-
-          this._sendToParent({ type: MessageEvent.READY });
-
-          resolve();
+        if (!event.data || typeof event.data !== "object") return;
+        if ((event.data as { type?: string }).type !== MessageEvent.INIT) return;
+        stopHello();
+        // Clear timeout on successful INIT
+        if (timeoutId !== undefined) {
+          clearTimeout(timeoutId);
+          timeoutId = undefined;
         }
+
+        // Prevent race condition: only process first INIT message
+        if (this.#initialized) {
+          logger.warn("Ignoring duplicate INIT message");
+          return;
+        }
+
+        // Validate origin and port before marking initialized, so a
+        // refused INIT can be retried with a fresh attempt.
+        if (expectedOrigin && event.origin !== expectedOrigin) {
+          console.error(
+            `[frameSDK] Origin validation failed. Expected: ${expectedOrigin}, Got: ${event.origin}`,
+          );
+          fail(new Error(`Origin mismatch: expected ${expectedOrigin}, got ${event.origin}`));
+          return;
+        }
+        if (!event.ports || event.ports.length === 0) {
+          logger.error("No MessagePort received in INIT message");
+          fail(new Error("No MessagePort received in INIT message"));
+          return;
+        }
+
+        // Mark as initialized immediately to prevent race condition
+        this.#initialized = true;
+
+        // INIT accepted: this listener's job is done. Removal happens here,
+        // not via { once: true } — `once` would drop the listener on the
+        // FIRST message of any kind (devtools, extensions, app traffic),
+        // killing the handshake before INIT ever arrives.
+        if (messageHandler) {
+          window.removeEventListener("message", messageHandler);
+        }
+
+        const message = event.data as InitMessage;
+        this.#parentOrigin = event.origin;
+
+        this.#port = event.ports[0];
+
+        // Initialize function manager
+        this.#functionManager = new FunctionManager((msg, transferables = []) => {
+          this._sendToParent(msg, transferables);
+        });
+
+        // Deserialize props (may contain functions from parent)
+        this.props = this.#functionManager.deserialize(message.payload) as FrameProps;
+
+        // Setup message handler on the port (store reference for cleanup)
+        this.#portMessageHandler = this._handleMessage.bind(this);
+        this.#port.onmessage = this.#portMessageHandler;
+
+        // Clean up only when the page really goes away. beforeunload
+        // also fires for navigations that do not happen (mailto:),
+        // which would end a conversation that should continue.
+        this.#pagehideHandler = () => {
+          this.cleanup();
+        };
+        window.addEventListener("pagehide", this.#pagehideHandler);
+
+        this._sendToParent({ type: MessageEvent.READY });
+
+        // What was asked before initialize() now has a port.
+        this._flushPreInit();
+
+        resolve();
       };
 
       window.addEventListener("message", messageHandler);
@@ -452,9 +464,24 @@ export class FrameSDK {
    * frameSDK.emit('user-action', { type: 'click', id: 123 });
    * ```
    */
+  private _flushPreInit(): void {
+    for (const pending of this.#pendingEmits.splice(0)) {
+      this.emit(pending.eventName, pending.data);
+    }
+    for (const entry of this.#pendingRegistrations.splice(0)) {
+      if (!entry.cancelled) this.emit("register", { [entry.name]: entry.fn });
+    }
+  }
+
   emit(eventName: string, data?: unknown) {
     if (!eventName || !/^[a-zA-Z0-9_:.-]+$/.test(eventName)) {
       logger.error("Invalid event name:", eventName);
+      return;
+    }
+
+    // Before initialize() there is no port yet: queue, do not throw.
+    if (!this.#initialized || !this.#functionManager) {
+      this.#pendingEmits.push({ data, eventName });
       return;
     }
 
@@ -532,6 +559,30 @@ export class FrameSDK {
       }
     } else {
       throw new TypeError("First parameter must be a string (name) or object (functions)");
+    }
+
+    // Before initialize() there is no port yet: queue, do not throw.
+    // The returned function cancels a queued registration, or
+    // unregisters once it has been sent.
+    if (!this.#initialized || !this.#functionManager) {
+      const entries = Object.entries(functionsToRegister).map(([name, fn]) => ({
+        cancelled: false,
+        fn,
+        name,
+      }));
+      this.#pendingRegistrations.push(...entries);
+      return () => {
+        const wasPending = entries.some((entry) => this.#pendingRegistrations.includes(entry));
+        for (const entry of entries) entry.cancelled = true;
+        if (wasPending) {
+          // Never sent: drop it and say nothing.
+          this.#pendingRegistrations = this.#pendingRegistrations.filter(
+            (pending) => !pending.cancelled,
+          );
+        } else if (this.#initialized) {
+          this.emit("unregister", { functions: Object.keys(functionsToRegister) });
+        }
+      };
     }
 
     // Emit 'register' event with functions
@@ -707,11 +758,13 @@ export class FrameSDK {
     this._eventListeners.clear();
     this._watchHandlers.clear();
     this._propOldValues.clear();
+    this.#pendingEmits = [];
+    this.#pendingRegistrations = [];
 
-    // Remove beforeunload handler
-    if (this.#beforeUnloadHandler) {
-      window.removeEventListener("beforeunload", this.#beforeUnloadHandler);
-      this.#beforeUnloadHandler = undefined;
+    // Remove pagehide handler
+    if (this.#pagehideHandler) {
+      window.removeEventListener("pagehide", this.#pagehideHandler);
+      this.#pagehideHandler = undefined;
     }
 
     // Release tracked functions
@@ -728,10 +781,17 @@ export class FrameSDK {
       this.#port.onmessage = null;
       this.#port.close();
     }
+    this.#port = undefined as never;
     this.#portMessageHandler = undefined;
 
     // Clean up function manager
     this.#functionManager?.cleanup();
+    this.#functionManager = undefined as never;
+
+    // Allow initialize() to run again from a fresh handshake.
+    this.#initialized = false;
+    this.#initPromise = undefined;
+    this.#parentOrigin = undefined;
   }
 
   /**

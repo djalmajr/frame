@@ -120,6 +120,86 @@ describe("FrameSDK", () => {
       expect(sdk.isInitialized).toBe(true);
     });
 
+    it("should ignore messages with no data and still initialize", async () => {
+      const initPromise = sdk.initialize();
+      expect(() =>
+        window.dispatchEvent(
+          new MessageEvent("message", { data: null, origin: PARENT_ORIGIN } as any),
+        ),
+      ).not.toThrow();
+      expect(() =>
+        window.dispatchEvent(
+          new MessageEvent("message", { data: "hello", origin: PARENT_ORIGIN } as any),
+        ),
+      ).not.toThrow();
+      dispatchInit({ theme: "dark" });
+      await initPromise;
+      expect(sdk.props.theme).toBe("dark");
+    });
+
+    it("should let a refused initialize (origin mismatch) be called again", async () => {
+      const first = sdk.initialize("https://expected.example.com");
+      dispatchInit({}, "http://evil.example.com");
+      await expect(first).rejects.toThrow("Origin mismatch");
+      expect(sdk.isInitialized).toBe(false);
+
+      const second = sdk.initialize("https://expected.example.com");
+      dispatchInit({ theme: "dark" }, "https://expected.example.com");
+      await second;
+      expect(sdk.isInitialized).toBe(true);
+      expect(sdk.props.theme).toBe("dark");
+    });
+
+    it("should let an initialize refused for a missing port be called again", async () => {
+      const first = sdk.initialize();
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: { type: MessageType.INIT, payload: {} },
+          origin: PARENT_ORIGIN,
+        } as any),
+      );
+      await expect(first).rejects.toThrow("No MessagePort received in INIT message");
+      expect(sdk.isInitialized).toBe(false);
+
+      const second = sdk.initialize();
+      dispatchInit({ theme: "dark" });
+      await second;
+      expect(sdk.isInitialized).toBe(true);
+      expect(sdk.props.theme).toBe("dark");
+    });
+
+    it("should not throw for emit, register and on before initialize, and deliver them after", async () => {
+      const handler = mock(() => {});
+      expect(() => sdk.on("early", handler)).not.toThrow();
+      expect(() => sdk.emit("early-event", { value: 1 })).not.toThrow();
+      expect(() =>
+        sdk.register(
+          "earlyFn",
+          mock(() => "ok"),
+        ),
+      ).not.toThrow();
+
+      const { sent } = await initializeSdk();
+
+      const emitCall = sent.find(
+        (item) =>
+          item.message.type === MessageType.CUSTOM_EVENT &&
+          item.message.payload.name === "early-event",
+      );
+      expect(emitCall).toBeDefined();
+      expect(emitCall!.message.payload.data).toEqual({ value: 1 });
+      const registerCall = sent.find(
+        (item) =>
+          item.message.type === MessageType.CUSTOM_EVENT &&
+          item.message.payload.name === "register",
+      );
+      expect(registerCall).toBeDefined();
+      expect(registerCall!.message.payload.data.earlyFn).toHaveProperty("__fn");
+
+      deliver({ type: MessageType.EVENT, name: "early", data: { value: 2 } });
+      expect(handler).toHaveBeenCalledWith({ value: 2 });
+    });
+
     it("should resolve immediately on duplicate initialize()", async () => {
       await initializeSdk();
       await sdk.initialize(); // must not hang waiting for a second INIT
@@ -636,7 +716,7 @@ describe("FrameSDK", () => {
   });
 
   describe("cleanup", () => {
-    it("should release tracked functions on beforeunload", async () => {
+    it("should release tracked functions on pagehide, not beforeunload", async () => {
       const { sent } = await initializeSdk();
 
       sdk.register(
@@ -650,7 +730,14 @@ describe("FrameSDK", () => {
       );
       const fnId = registerCall!.message.payload.data.refresh.__fn;
 
+      // A navigation that does not happen (mailto:) fires beforeunload
+      // but not pagehide: the conversation must survive it.
       window.dispatchEvent(new Event("beforeunload"));
+      expect(
+        sent.find((item) => item.message.type === MessageType.FUNCTION_RELEASE_BATCH),
+      ).toBeUndefined();
+
+      window.dispatchEvent(new Event("pagehide"));
 
       const releaseCall = sent.find(
         (item) => item.message.type === MessageType.FUNCTION_RELEASE_BATCH,

@@ -107,6 +107,14 @@ case '__READY__':
 
 **State:** Fully operational, bidirectional communication enabled
 
+If the iframe loads but no `__READY__` arrives within 10 seconds, the
+host emits an `error` event once, with a message saying the frame did
+not become ready. The page may still open later and `ready` then
+arrives as usual; an element removed before the timeout emits no
+error. A `load` after the first one is a new page: the host talks to
+the new page with the values of now, rejects calls the previous page
+had not answered, and emits `ready` again.
+
 ### 5. Operation
 
 Normal operation with message handling:
@@ -215,7 +223,7 @@ SDK receives `__INIT__` message:
 
 5. Setup cleanup on unload:
    ```typescript
-   window.addEventListener('beforeunload', () => {
+   window.addEventListener('pagehide', () => {
      // Send batch function release message
    });
    ```
@@ -239,9 +247,11 @@ Normal operation:
 * Call functions from parent (via props)
 * Provide functions to parent (via props or return values)
 
-### 4. Cleanup (beforeunload)
+### 4. Cleanup (pagehide)
 
-Browser is closing or navigating away:
+The page really goes away. `pagehide`, not `beforeunload`: the latter
+also fires for navigations that do not happen (a `mailto:` link), and
+cleaning up there would end a conversation that should continue.
 
 **Actions:**
 
@@ -307,7 +317,7 @@ stateDiagram-v2
     Processing --> Ready: Send __READY__
     Ready --> Operational: Resolve promise
     Operational --> Operational: Messages, Events, Functions
-    Operational --> Cleanup: beforeunload
+    Operational --> Cleanup: pagehide
     Cleanup --> [*]: Release functions
 
     note right of Processing
@@ -390,7 +400,7 @@ sequenceDiagram
     Element->>SDK: __FUNCTION_RELEASE_BATCH__
     Element->>Element: Clear registries
     deactivate Element
-    IFrame->>SDK: beforeunload event
+    IFrame->>SDK: pagehide event
     SDK->>SDK: Release functions
 ```
 
@@ -429,6 +439,14 @@ gantt
 
 > [!NOTE]
 > The red "Unsafe Window" represents the period where the frame is not yet ready. Operations during this time will fail or be queued.
+
+Changes made before `__READY__` are not lost: attributes and
+properties set after the `__INIT__` the page took are sent once
+`__READY__` arrives, and only those. Calling `emit`, `register`, or
+`on` before `initialize()` does not throw: emits and registrations
+are queued until the port is adopted, and `on` handlers wait for
+events that arrive later. A refused `initialize()` (wrong origin,
+missing port, timeout) can be called again.
 
 ### Before Ready
 
@@ -527,7 +545,7 @@ Frame applications should clean up on unload:
 
 ```typescript
 // Close connections
-window.addEventListener('beforeunload', () => {
+window.addEventListener('pagehide', () => {
   websocket.close();
   clearInterval(pollTimer);
   cancelAnimationFrame(animationId);

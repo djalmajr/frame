@@ -16,21 +16,36 @@ const openReady = async (
   await expectGuestReady(browser as never);
 };
 
-describe("life", () => {
-  test(
-    "the page reloads itself and answers again",
-    {
-      tags: ["known-defect"],
-      fail: "reload: _sendInit returns early once ready, so the new guest never gets INIT",
-    },
-    async ({ app, browser, screen }) => {
-      await openReady(app, browser, screen);
-      await guestFrame(browser).getByRole("button", "Reload this page").tap();
-      await expect(guestFrame(browser).getByTestId("guest-status")).toHaveText("ready", {
-        timeout: 20_000,
-      });
-    },
+// After a return, prove both directions still work: a property rides the
+// next INIT, the host can call a function of the page, and the page can
+// call a function of the host.
+const proveConversation = async (browser: unknown, screen: unknown, count = 1) => {
+  const props = await guestFrame(browser).getByTestId("guest-props").textContent();
+  expect(props).toContain('"theme": "light"');
+  expect(props).toContain(`"count": ${count}`);
+  const greet = await hostCall<{ status: string; value?: unknown }>(
+    browser,
+    `window.__host.callGuest("greet", "again")`,
   );
+  expect(greet.status).toBe("ok");
+  expect(greet.value).toBe("hello again");
+  await guestFrame(browser).getByRole("button", "Call the host hostEcho function").tap();
+  await expect(guestFrame(browser).getByTestId("guest-calls")).toContainText("host-echo:guest", {
+    timeout: 10_000,
+  });
+  void screen;
+};
+
+describe("life", () => {
+  test("the page reloads itself and answers again", async ({ app, browser, screen }) => {
+    await openReady(app, browser, screen);
+    await guestFrame(browser).getByRole("button", "Reload this page").tap();
+    await expect(guestFrame(browser).getByTestId("guest-status")).toHaveText("ready", {
+      timeout: 20_000,
+    });
+    await expectReady(screen);
+    await proveConversation(browser, screen);
+  });
 
   test("src changes", async ({ app, browser, screen }) => {
     await openReady(app, browser, screen);
@@ -41,35 +56,91 @@ describe("life", () => {
     await expectGuestReady(browser);
     const props = await guestFrame(browser).getByTestId("guest-props").textContent();
     expect(props).toContain('"src": "http://127.0.0.1:4321"');
+    await proveConversation(browser, screen);
   });
 
-  test(
-    "the element leaves the document and comes back",
-    {
-      tags: ["known-defect"],
-      fail: "reattach: _cleanup removes the iframe but keeps the private field, so connectedCallback does not re-initialize",
-    },
-    async ({ app, browser, screen }) => {
-      await openReady(app, browser, screen);
-      await hostCall(browser, `window.__host.remove()`);
-      await hostCall(browser, `window.__host.reattach()`);
-      await expect(guestFrame(browser).getByTestId("guest-status")).toHaveText("ready", {
-        timeout: 20_000,
-      });
-    },
-  );
+  test("the element leaves the document and comes back", async ({ app, browser, screen }) => {
+    await openReady(app, browser, screen);
+    await hostCall(browser, `window.__host.remove()`);
+    await hostCall(browser, `window.__host.setProp("count", 7)`);
+    await hostCall(browser, `window.__host.reattach()`);
+    await expect(guestFrame(browser).getByTestId("guest-status")).toHaveText("ready", {
+      timeout: 20_000,
+    });
+    await expectReady(screen);
+    await proveConversation(browser, screen, 7);
+  });
 
-  test(
-    "the element moves to another parent",
-    { tags: ["known-defect"], fail: "move: same reattach gap as leaving the document" },
-    async ({ app, browser, screen }) => {
-      await openReady(app, browser, screen);
-      await hostCall(browser, `window.__host.move()`);
-      await expect(guestFrame(browser).getByTestId("guest-status")).toHaveText("ready", {
-        timeout: 20_000,
-      });
-    },
-  );
+  test("the element moves to another parent", async ({ app, browser, screen }) => {
+    await openReady(app, browser, screen);
+    await hostCall(browser, `window.__host.move()`);
+    await expect(guestFrame(browser).getByTestId("guest-status")).toHaveText("ready", {
+      timeout: 20_000,
+    });
+    await expectReady(screen);
+    await proveConversation(browser, screen);
+  });
+
+  test("a change made right after the host hears the hello arrives", async ({
+    app,
+    browser,
+    screen,
+  }) => {
+    await app.open("/host.html");
+    await hostCall(
+      browser,
+      `window.__host.setHelloHook(() => { window.__host.setAttribute("theme", "after-hello"); window.__host.setProp("count", 42); })`,
+    );
+    await hostCall(
+      browser,
+      `window.__host.mount({ src: "http://127.0.0.1:4322", pathname: "/guest.html?delay=3000", theme: "light", count: 1 })`,
+    );
+    await expectReady(screen);
+    await expectGuestReady(browser);
+    const props = await guestFrame(browser).getByTestId("guest-props").textContent();
+    expect(props).toContain('"theme": "after-hello"');
+    expect(props).toContain('"count": 42');
+    // The flush lands before the guest registers its watch (watch is
+    // set up after initialize resolves), so props are the proof here.
+  });
+
+  test("a page that never answers raises error, and the host goes on", async ({
+    app,
+    browser,
+    screen,
+  }) => {
+    await app.open("/host.html");
+    await hostCall(
+      browser,
+      `window.__host.mount({ src: "http://127.0.0.1:4322", pathname: "/plain.html" })`,
+    );
+    await expect(screen.getByTestId("host-errors")).toContainText("did not become ready", {
+      timeout: 15_000,
+    });
+    await hostCall(
+      browser,
+      `window.__host.mount({ src: "http://127.0.0.1:4322", pathname: "/guest.html" })`,
+    );
+    await expectReady(screen);
+    await expectGuestReady(browser);
+  });
+
+  test("a page that answers after 12 seconds still becomes ready", async ({
+    app,
+    browser,
+    screen,
+  }) => {
+    await app.open("/host.html");
+    await hostCall(
+      browser,
+      `window.__host.mount({ src: "http://127.0.0.1:4322", pathname: "/guest.html?delay=12000" })`,
+    );
+    await expect(screen.getByTestId("host-errors")).toContainText("did not become ready", {
+      timeout: 15_000,
+    });
+    await expectReady(screen);
+    await expectGuestReady(browser);
+  });
 
   test("two frames with the same page do not hear each other", async ({ app, browser, screen }) => {
     await openReady(app, browser, screen);
@@ -112,21 +183,15 @@ describe("life", () => {
     await expectReady(screen);
   });
 
-  test(
-    "a mailto link does not break the conversation",
-    {
-      tags: ["known-defect"],
-      fail: "mailto navigation unloads the guest document; the host keeps ready=true and never re-sends INIT",
-    },
-    async ({ app, browser, screen }) => {
-      await openReady(app, browser, screen);
-      await guestFrame(browser).getByRole("link", "Email the host").tap();
-      await guestFrame(browser).getByRole("button", "Emit a hello event to the host").tap();
-      await expect(screen.getByTestId("host-events")).toContainText('"hello": "world"', {
-        timeout: 10_000,
-      });
-    },
-  );
+  test("a mailto link does not break the conversation", async ({ app, browser, screen }) => {
+    await openReady(app, browser, screen);
+    await guestFrame(browser).getByRole("link", "Email the host").tap();
+    await expectGuestReady(browser);
+    await guestFrame(browser).getByRole("button", "Emit a hello event to the host").tap();
+    await expect(screen.getByTestId("host-events")).toContainText('"hello": "world"', {
+      timeout: 10_000,
+    });
+  });
 
   test("a download does not break the conversation", async ({ app, browser, screen }) => {
     await app.open("/host.html");

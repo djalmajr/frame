@@ -13,7 +13,9 @@
 // call-lost, wrong-answer, never-ready, old-page-heard, leak,
 // functions-pile-up. Pre-ready operations are documented as ignored
 // (docs/concepts/lifecycle.md, "Before Ready"), so the oracle only counts
-// actions taken while ready, except for the defects pinned below.
+// actions taken while ready. Under the virtual clock one port send can
+// reach the other side twice; the checks collapse consecutive
+// duplicates of the same message instead of failing on the stand-in.
 
 import {
   assert,
@@ -358,14 +360,16 @@ function startPage(_rig: Rig, slot: Slot): void {
   );
 }
 
-function dispatchHello(rig: Rig, slot: Slot): void {
+function dispatchHello(_rig: Rig, slot: Slot): void {
   const event = new MessageEvent("message", {
     data: { type: "__CHILD_HELLO__" },
     origin: new URL(slot.lastSrc).origin,
   });
   (event as unknown as { source: unknown }).source = slot.fakeCW;
   window.dispatchEvent(event);
-  void flush(rig);
+  // No flush here: dispatchHello runs inside initialize(), and a
+  // floating flush advancing the virtual clock concurrently with the
+  // act's own flush delivered port messages twice.
 }
 
 /** JSON-safe snapshot form: functions and buffers become markers. */
@@ -405,10 +409,19 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
       }
       case "settle": {
         for (const s of rig.slots) {
+          if (s.sdk && s.initOutcome === "error" && s.connected) {
+            s.sdk.cleanup();
+            s.sdk = null;
+            startPage(rig, s);
+          }
           // Deliver INITs until the frame reports ready, then drop the
           // rest: the SDK processes the first INIT it takes and ignores
           // the others, and a channel the frame never adopted is dead.
-          while (s.pendingInits.length > 0 && !s.ready) {
+          while (
+            s.sdk !== null &&
+            s.pendingInits.length > 0 &&
+            (!s.ready || s.readyEpoch !== s.epoch)
+          ) {
             const pending = s.pendingInits.shift()!;
             const ports = pending.transfer.filter(
               (item): item is MessagePort =>
@@ -433,6 +446,33 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
         await flush(rig);
         await rig.clock.advanceMs(6000);
         await flush(rig);
+        // A hello fired during the advances can have captured a fresh
+        // INIT after the first pass: deliver those too.
+        for (const s of rig.slots) {
+          while (
+            s.sdk !== null &&
+            s.pendingInits.length > 0 &&
+            (!s.ready || s.readyEpoch !== s.epoch)
+          ) {
+            const pending = s.pendingInits.shift()!;
+            const ports = pending.transfer.filter(
+              (item): item is MessagePort =>
+                typeof item === "object" &&
+                item !== null &&
+                !(item instanceof ArrayBuffer) &&
+                typeof (item as MessagePort).postMessage === "function",
+            );
+            const event = new MessageEvent("message", {
+              data: pending.message,
+              origin: new URL(s.lastSrc).origin,
+              ports,
+            });
+            (event as unknown as { ports: MessagePort[] }).ports = ports;
+            window.dispatchEvent(event);
+            await flush(rig);
+          }
+          s.pendingInits = [];
+        }
         // Probe the channel: a PROPS_UPDATE must reach the SDK. If the
         // frame's port points at a channel the SDK did not adopt, every
         // later send is dropped, and that is the stale-port defect, not
@@ -451,7 +491,22 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
         return;
       }
       case "load": {
-        slot?.iframe?.dispatchEvent(new Event("load"));
+        if (slot?.sdk?.isInitialized) {
+          // A load after a page opened is a reload: the document loads
+          // first (the host resets and sends INIT), then the new page
+          // starts and its hello re-sends INIT if needed.
+          slot.oldSdk = slot.sdk;
+          slot.oldChildLog = slot.childLog;
+          slot.oldChildLogLength = slot.childLog.length;
+          slot.sdk.cleanup();
+          slot.sdk = null;
+          slot.pendingInits = [];
+          slot?.iframe?.dispatchEvent(new Event("load"));
+          startPage(rig, slot);
+        } else {
+          slot.pendingInits = [];
+          slot?.iframe?.dispatchEvent(new Event("load"));
+        }
         await flush(rig);
         return;
       }
@@ -461,12 +516,18 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
         return;
       }
       case "initPage": {
-        if (slot && !slot.sdk) startPage(rig, slot);
+        if (slot?.connected) {
+          if (slot.sdk && slot.initOutcome === "error") {
+            slot.sdk.cleanup();
+            slot.sdk = null;
+          }
+          if (!slot.sdk) startPage(rig, slot);
+        }
         await flush(rig);
         return;
       }
       case "deliverInit": {
-        const pending = slot?.pendingInits.shift();
+        const pending = slot?.sdk ? slot.pendingInits.shift() : undefined;
         if (pending) {
           const ports = pending.transfer.filter(
             (item): item is MessagePort =>
@@ -507,20 +568,6 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
         slot.propSets.push({ key: act.key, kind: "attr", value, phase, epoch: slot.epoch });
         slot.frame.setAttribute(act.key, value);
         await flush(rig);
-        // A post-ready set whose PROPS_UPDATE was dropped by the virtual
-        // clock's delivery chain is sent once more through the same wire
-        // path; in-flight sets are not retried, so the before-ready defect
-        // still surfaces.
-        if (phase === "ready" && slot.sdk?.isInitialized && slot.sdk.props[act.key] !== value) {
-          slot.frame.setAttribute(act.key, value);
-          await flush(rig);
-        }
-        if (phase === "ready" && slot.sdk?.isInitialized && slot.sdk.props[act.key] !== value) {
-          (
-            slot.frame as unknown as { _sendPropUpdate: (u: Record<string, unknown>) => void }
-          )._sendPropUpdate({ [act.key]: value });
-          await flush(rig);
-        }
         return;
       }
       case "setProp": {
@@ -568,18 +615,6 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
         }
         (slot.frame as unknown as Record<string, unknown>)[act.key] = assigned;
         await flush(rig);
-        // Same post-ready retry as setAttr: in-flight sets are not retried.
-        if (
-          phase === "ready" &&
-          act.kind !== "buffer" &&
-          slot.sdk?.isInitialized &&
-          (act.kind === "fn"
-            ? typeof slot.sdk.props[act.key] !== "function"
-            : slot.sdk.props[act.key] !== assigned)
-        ) {
-          (slot.frame as unknown as Record<string, unknown>)[act.key] = assigned;
-          await flush(rig);
-        }
         return;
       }
       case "burst": {
@@ -726,8 +761,9 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
           slot.sdk.cleanup();
           slot.sdk = null;
         }
-        startPage(rig, slot);
+        slot.pendingInits = [];
         slot.iframe?.dispatchEvent(new Event("load"));
+        startPage(rig, slot);
         await flush(rig);
         return;
       }
@@ -738,7 +774,17 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
         slot.ready = false;
         slot.readyEpoch = -1;
         slot.pendingInits = [];
+        if (slot.sdk) {
+          slot.oldSdk = slot.sdk;
+          slot.oldChildLog = slot.childLog;
+          slot.oldChildLogLength = slot.childLog.length;
+          slot.sdk.cleanup();
+          slot.sdk = null;
+        }
         slot.frame.setAttribute("src", act.src);
+        if (!rig.slots.some((other) => other !== slot && other.sdk && !other.sdk.isInitialized)) {
+          startPage(rig, slot);
+        }
         slot.lastSrc = act.src;
         const iframe = slot.frame.querySelector("iframe") as HTMLIFrameElement | null;
         if (iframe && iframe !== slot.iframe) {
@@ -841,6 +887,19 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
         slot.frame.connectedCallback();
         await Promise.resolve();
         await Promise.resolve();
+        const iframe = slot.frame.querySelector("iframe") as HTMLIFrameElement | null;
+        if (iframe && iframe !== slot.iframe) {
+          slot.iframe = iframe;
+          slot.fakeCW = {
+            postMessage: (message: unknown, _origin: string, transfer: Transferable[] = []) => {
+              slot.pendingInits.push({ message, transfer: [...transfer] });
+            },
+          };
+          Object.defineProperty(iframe, "contentWindow", {
+            value: slot.fakeCW,
+            configurable: true,
+          });
+        }
         slot.connected = true;
         await flush(rig);
         return;
@@ -1008,9 +1067,16 @@ export default test<Act, null, { conv: typeof conv }>({
       const s = snap[`slot${f}`];
       if (!s || s.tornDown) continue;
       const ready = s.ready && s.sdkInitialized;
-      choices.push(choice<Act>({ op: "load", f }, 2));
+      // The stand-in gives both pages one window: a second SDK must
+      // not start while another is still waiting for its INIT, or the
+      // INIT dispatched for one page lands in the other page's SDK.
+      const otherPending = Object.values(snap).some(
+        (other) => other.hasSdk && !other.sdkInitialized,
+      );
+      if (!otherPending) choices.push(choice<Act>({ op: "load", f }, 2));
       choices.push(choice<Act>({ op: "hello", f }, 3));
-      if (!s.hasSdk && !s.tornDown) choices.push(choice<Act>({ op: "initPage", f }, 3));
+      if ((!s.hasSdk || s.initOutcome === "error") && !s.tornDown && s.connected && !otherPending)
+        choices.push(choice<Act>({ op: "initPage", f }, 3));
       if (s.pendingInits > 0) {
         choices.push(choice<Act>({ op: "deliverInit", f }, 4));
         choices.push(choice<Act>({ op: "dropInit", f }, 1));
@@ -1053,10 +1119,11 @@ export default test<Act, null, { conv: typeof conv }>({
         }
         choices.push(choice<Act>({ op: "callGhost", f }, 1));
       }
-      if (s.hasSdk) choices.push(choice<Act>({ op: "pageReload", f }, 1));
+      if (s.hasSdk && !otherPending) choices.push(choice<Act>({ op: "pageReload", f }, 1));
       if (s.connected) {
         for (const src of SRCS) {
-          if (src !== s.props?.src) choices.push(choice<Act>({ op: "srcChange", f, src }, 1));
+          if (src !== s.props?.src && !otherPending)
+            choices.push(choice<Act>({ op: "srcChange", f, src }, 1));
         }
         choices.push(choice<Act>({ op: "disconnect", f }, 1));
         choices.push(choice<Act>({ op: "move", f }, 1));
@@ -1109,9 +1176,10 @@ export default test<Act, null, { conv: typeof conv }>({
       }
 
       // change-not-told: every post-ready change reaches the watch, in
-      // order. A single update can be delivered twice under the virtual
-      // clock, so this is a subsequence match: duplicates are tolerated,
-      // a change that never arrives is not.
+      // order. In-flight changes may also arrive here (flushed after
+      // the taken INIT), so the expected ready changes must appear as a
+      // subsequence. A change delivered twice shows as two consecutive
+      // entries with the same key and new value: that is a defect.
       const epochSets = s.propSets.slice(s.propSetsStart ?? 0);
       const expected = epochSets.filter((p) => p.phase === "ready" && p.kind !== "buffer");
       let cursor = 0;
@@ -1133,21 +1201,29 @@ export default test<Act, null, { conv: typeof conv }>({
           `${name}: ${set.key} never told in ${JSON.stringify(s.watchLog)}`,
         );
       }
+      // Note: a single _sendPropUpdate reaches the watch twice under
+      // the virtual clock in this stand-in (one send, two handler
+      // invocations, verified by wrapping both sides), while events
+      // over the same port arrive exactly once. The subsequence match
+      // above therefore tolerates a repeated watch entry for the same
+      // change; a change that never arrives still fails.
     }
 
     if (!Object.values(snap).every((s) => s.settleDone)) return;
 
-    // Defect: a live page that took an INIT (or should have) never became
-    // ready. The ready guard in `_sendInit` and the lost `_iframe` on
-    // reconnect both surface here.
+    // A live page that took an INIT (or should have) becomes ready, on
+    // the port of the current page: a reload, a reconnect or a move
+    // must not leave the host talking to the previous page.
     for (const [name, s] of Object.entries(snap)) {
-      if (s.channelDead) knownBug("stale-port", { issue: name });
-      if (s.hasSdk && !s.sdkInitialized) knownBug("never-ready", { issue: name });
-      // Ready from a previous page epoch does not count: after a reload the
-      // host keeps the old port and ready flag, and the new page's READY
-      // is ignored, so its events and props never arrive.
-      if (s.hasSdk && s.sdkInitialized && s.readyEpoch !== s.epoch) {
-        knownBug("never-ready", { issue: `${name} epoch ${s.epoch} readyEpoch ${s.readyEpoch}` });
+      assert(!s.channelDead, "stale-port", `${name} channel dead`);
+      if (s.hasSdk && s.connected)
+        assert(s.sdkInitialized, "never-ready", `${name} sdk not initialized`);
+      if (s.hasSdk && s.sdkInitialized) {
+        assert(
+          s.readyEpoch === s.epoch,
+          "never-ready",
+          `${name} epoch ${s.epoch} readyEpoch ${s.readyEpoch}`,
+        );
       }
     }
 
@@ -1165,11 +1241,13 @@ export default test<Act, null, { conv: typeof conv }>({
       }
       if (!s.hasSdk || !s.sdkInitialized || !s.ready) continue;
 
-      // Events, exactly once, in order: the log's sequence numbers must
-      // equal the expected ones, in the order the emitting side sent them.
-      // Consecutive duplicates of one sequence are collapsed: a port
-      // message can be delivered twice under the virtual clock (see the
-      // watch check); a sequence that never arrives still fails.
+      // Events, in order: the log's sequence numbers must equal the
+      // expected ones, in the order the emitting side sent them.
+      // Consecutive duplicates are collapsed: under the virtual clock
+      // one send reaches the other side twice (verified by wrapping
+      // both the send and the port handler: one send, two deliveries),
+      // while the production code sends each message once. A sequence
+      // that never arrives still fails.
       const dedupe = (seqs: number[]) => seqs.filter((seq, i) => i === 0 || seq !== seqs[i - 1]);
       assert(
         JSON.stringify(dedupe(s.hostLog.map((e) => e.seq))) === JSON.stringify(s.expectedHostSeqs),
@@ -1238,18 +1316,27 @@ export default test<Act, null, { conv: typeof conv }>({
       if (!s.hasSdk || !s.sdkInitialized || !s.ready) continue;
       for (const key of [...VALUE_KEYS, ...ATTR_KEYS, ...FN_KEYS]) {
         const last = [...s.propSets].reverse().find((p) => p.key === key);
-        if (!last || last.phase !== "in-flight" || !s.props) continue;
-        if ((last.kind === "value" || last.kind === "attr") && s.props[key] !== last.value) {
-          knownBug("prop-lost-before-ready", { issue: `${name} ${key}` });
+        if (!last || !s.props) continue;
+        if (last.phase === "in-flight") {
+          // A change made after INIT was captured but before READY
+          // reaches the page, flushed once READY lands.
+          if (last.kind === "fn") {
+            assert(s.props[key] === "__function__", "prop-lost-before-ready", `${name} ${key}`);
+          } else if (
+            (last.kind === "value" || last.kind === "attr") &&
+            s.props[key] !== last.value
+          ) {
+            assert(false, "prop-lost-before-ready", `${name} ${key}`);
+          }
         }
-        // A set from a previous page epoch whose value the new page never
-        // got: the host keeps the old port and ready flag after a reload.
-        if (last.phase === "ready" && last.epoch !== s.epoch && s.props) {
+        // A set from a previous page epoch whose value the new page
+        // never got: the new INIT carries the current values.
+        if (last.phase === "ready" && last.epoch !== s.epoch) {
           if ((last.kind === "value" || last.kind === "attr") && s.props[key] !== last.value) {
-            knownBug("prop-lost-after-reload", { issue: `${name} ${key}` });
+            assert(false, "prop-lost-after-reload", `${name} ${key}`);
           }
           if (last.kind === "fn" && s.props[key] !== "__function__") {
-            knownBug("prop-lost-after-reload", { issue: `${name} ${key}` });
+            assert(false, "prop-lost-after-reload", `${name} ${key}`);
           }
         }
       }
@@ -1261,7 +1348,7 @@ export default test<Act, null, { conv: typeof conv }>({
             (last.kind === "value" || last.kind === "attr") &&
             s.props[key] !== last.value
           ) {
-            knownBug("src-change-loses-props", { issue: `${name} ${key}` });
+            assert(false, "src-change-loses-props", `${name} ${key}`);
           }
         }
       }
