@@ -153,6 +153,7 @@
       },
       "devDependencies": {
         "@e2e-dev/web": "0.17.2",
+        "@anomaly/tear": "^0.3.1",
         "@happy-dom/global-registrator": "^20.3.0",
         "@types/react": "^18.3.18",
         "@types/react-dom": "^18.3.5",

@@ -51,7 +51,8 @@
 		"lint": "bun run lint:format && bun run lint:types",
 		"test": "bun test --preload ./tests/test-setup.ts",
 		"test:e2e": "bunx e2e run tests/e2e",
-		"playground": "bash e2e/serve.sh"
+		"playground": "bash e2e/serve.sh",
+		"test:tear": "tear test tests/conversation.tear.ts --runs 200"
 	},
 	"dependencies": {
 		"flatted": "^3.3.1"
@@ -60,6 +61,7 @@
 		"@e2e-dev/web": "0.17.2",
 		"@zomme/frame-react": "workspace:*",
 		"@zomme/frame-solid": "workspace:*",
+		"@anomaly/tear": "^0.3.1",
 		"@happy-dom/global-registrator": "^20.3.0",
 		"@types/react": "^18.3.18",
 		"@types/react-dom": "^18.3.5",

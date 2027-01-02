@@ -43,6 +43,7 @@ lerna-debug.log*
 # Testing
 coverage/
 .nyc_output/
+.tear-failures/
 
 # Angular
 .angular/
