@@ -23,3 +23,9 @@ export const expectGuestReady = async (browser: Browser) => {
 // Runs a __host method and returns its result, typed as the page returns it.
 export const hostCall = <T>(browser: Browser, expression: string): Promise<T> =>
   browser.evaluate<T>(`(${expression})`);
+
+export const expectGuestPath = async (browser: Browser, path: string) => {
+  await expect(guestFrame(browser).getByTestId("guest-path")).toHaveText(path, {
+    timeout: 10_000,
+  });
+};
