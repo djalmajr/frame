@@ -4,14 +4,18 @@ The serialization module provides utilities for serializing and deserializing da
 
 ## Overview
 
-Since functions and transferable objects cannot be serialized with standard `JSON.stringify()`, the serialization module provides:
+Since functions cannot be carried by the structured clone of `postMessage`, the serialization module provides:
 
 * Function serialization using UUID tokens
 * Automatic detection and collection of transferable objects
-* Circular reference handling using the [flatted](https://github.com/WebReflection/flatted) library
+* Circular reference handling, written by hand (no `flatted`, no `JSON`)
 * Bidirectional serialization/deserialization
 
-The module uses the **flatted** library to handle circular references automatically, allowing complex object graphs to be serialized and deserialized while preserving their structure.
+`serializeValue` walks the value graph the way the structured clone would carry it: `Date`, `Map`, `Set`, `RegExp`, `Error`, `Blob`, `File`, typed arrays and `ArrayBuffer` at any depth, `undefined` in objects and arrays, the same object twice as one object, and cycles as cycles. Functions become `{ __fn, __meta }` tokens at any depth, including inside `Map` and `Set`. An error carries its type (`TypeError`, `RangeError`, ...), message, stack and cause, as the browser does, and a `DOMException` its name; a field of your own on an error does not go, so send it beside the error. Plain objects and arrays are copied field by field; class instances contribute their own enumerable fields (and `toJSON()` when they have one). Proxies are copied as they show. The walk is iterative, so deeply nested values do not overflow the call stack.
+
+Values the structured clone cannot carry — a DOM node, a symbol, a `WeakMap`, a promise — are dropped instead of aborting the whole value: an object property is omitted, an array element becomes `undefined`, a `Map` entry with an unclonable key is dropped. The rest of the value still arrives.
+
+A function is the object with exactly `__fn` and `__meta`. A user object with only `__fn` is data and arrives as it is. Own keys named `__proto__`, `constructor` or `prototype` stay data and never change a prototype.
 
 ## Import
 
@@ -90,8 +94,10 @@ Serialize a value for postMessage, collecting transferables and serializing func
 1. Serializes primitives and null/undefined as-is
 2. Converts functions to UUID tokens and stores in registry
 3. Collects transferable objects
-4. Handles circular references using flatted library
-5. Recursively processes arrays and plain objects
+4. Handles circular references and shared identity, iteratively
+5. Processes arrays and plain objects field by field
+
+Buffers: only an `ArrayBuffer` given as itself is transferred, in transfer mode (events, function calls and answers). Typed arrays and `DataView`s are never transferred: the structured clone copies their buffer, so the sender keeps it and a view over WASM memory still sends. In copy mode (props, via `transferBuffers: false`) an `ArrayBuffer` is not in the transfer list either, so the browser clones it and the sender may send it again. A buffer and a view of it arrive over one buffer, because the clone preserves the sharing. Ports, streams and canvases can only be transferred, so they are transferred in both modes. An `ImageBitmap` can be cloned: in a property it is not transferred, and in an event, call or answer it is.
 
 **Function Serialization:**
 
@@ -153,7 +159,7 @@ port.postMessage(serialized, transferables);
 
 **Circular Reference Handling:**
 
-Circular references are automatically preserved using the flatted library:
+Circular references are preserved, and so is the identity of an object that appears twice:
 
 ```typescript
 const functionRegistry = new Map();
@@ -176,7 +182,7 @@ console.log(serialized.ref.ref === serialized); // true
 
 **Deeply Nested Objects:**
 
-The flatted library handles deeply nested structures efficiently:
+The iterative walk handles deeply nested structures without growing the call stack:
 
 ```typescript
 const functionRegistry = new Map();
@@ -390,60 +396,34 @@ deserialized.config.onError(new Error('Test error'));
 
 ## Error Handling
 
-### Invalid Function Registry Size
+### Function Registry Limit
 
-```typescript
-const functionRegistry = new Map();
-// Simulate full registry
-for (let i = 0; i < 1000; i++) {
-functionRegistry.set(`fn-${i}`, () => {});
-}
-
-const trackedFunctions = new Set();
-const { serialized } = serializeValue(
-{ callback: () => {} },
-functionRegistry,
-trackedFunctions
-);
-// Error: Function registry limit (1000) exceeded. Cannot serialize more functions.
-```
+Past 1,000 registered functions, `serializeValue` warns once per side and keeps serializing. It never throws for the limit.
 
 ### Unsupported Object Types
 
-Non-plain objects are passed through unchanged:
+`Date`, `RegExp`, `Map` and `Set` are copied like the structured clone copies them, and functions inside a `Map` or `Set` become tokens:
 
 ```typescript
-const functionRegistry = new Map();
-const trackedFunctions = new Set();
-
-const date = new Date();
-const regex = /test/g;
-const map = new Map();
-const set = new Set();
-
 const { serialized } = serializeValue(
-{ date, regex, map, set },
-functionRegistry,
-trackedFunctions
+  { date: new Date(), pattern: /test/g, lookup: new Map([["cb", () => 1]]) },
+  new Map(),
+  new Set(),
 );
-
-// These are not recursively serialized
-console.log(serialized.date === date); // true
-console.log(serialized.regex === regex); // true
-console.log(serialized.map === map); // true
-console.log(serialized.set === set); // true
+// serialized.lookup.get("cb") is { __fn: "...", __meta: { name: "" } }
 ```
+
+Values the structured clone cannot carry (a DOM node, a symbol, a `WeakMap`, a promise) are dropped, and the rest of the value still arrives: an object property is omitted, an array element becomes `undefined`.
 
 ## Performance Considerations
 
 ### Serialization Performance
 
-The flatted library provides efficient serialization with minimal overhead:
+Serialization walks the graph once, iteratively:
 
-* *Shallow objects* (< 10 levels): ~1-2us
-* *Medium objects* (10-50 levels): ~5-15us
-* *Deep objects* (50+ levels): ~20-50us
-* *Circular references*: Handled automatically with no additional overhead
+* *Shallow objects* (< 10 levels): a few microseconds
+* *Circular references* and shared identity: no additional overhead
+* *Deep objects*: the walk does not grow the call stack
 
 **Best practice:** Keep data structures reasonably flat for optimal performance, though deep nesting is supported.
 
@@ -484,17 +464,7 @@ console.log(serialized.self === serialized); // true
 
 ### Function Registry Limits
 
-Registry size limit prevents DoS attacks:
-
-```typescript
-// An attacker tries to register 1 million functions
-for (let i = 0; i < 1000000; i++) {
-frame[`fn${i}`] = () => {};
-}
-
-// After 1000 functions, registration fails
-// Warning: Function registry limit (1000) exceeded
-```
+Past 1,000 registered functions, serialization warns once per side and keeps going. Stand-ins collected on the receiving side release their function through `FUNCTION_RELEASE` (also after a cleanup, since the host keeps one manager), so the registry does not grow for ever. A `toJSON` whose result contains its own instance is expanded by own fields on the second encounter, so the walk ends; a `toJSON`, a `getTime` or a getter that throws never stops the other values. A `Window` is dropped like a DOM node.
 
 ### No eval Usage
 

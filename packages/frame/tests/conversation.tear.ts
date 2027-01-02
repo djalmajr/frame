@@ -13,19 +13,13 @@
 // call-lost, wrong-answer, never-ready, old-page-heard, leak,
 // functions-pile-up. Pre-ready operations are documented as ignored
 // (docs/concepts/lifecycle.md, "Before Ready"), so the oracle only counts
-// actions taken while ready. Under the virtual clock one port send can
-// reach the other side twice; the checks collapse consecutive
-// duplicates of the same message instead of failing on the stand-in.
+// actions taken while ready.
+//
+// A document loads once. Its script runs before its load event, so a page is
+// often ready before it loads; a reload brings another document, with another
+// id in its hello (none, for a page with the SDK of 1.3.0).
 
-import {
-  assert,
-  type Choice,
-  choice,
-  host,
-  knownBug,
-  test,
-  type VirtualHostClock,
-} from "@anomaly/tear/mbt";
+import { assert, type Choice, choice, host, test, type VirtualHostClock } from "@anomaly/tear/mbt";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 
 GlobalRegistrator.register({ settings: { disableIframePageLoading: true } });
@@ -107,6 +101,11 @@ interface Slot {
   /** Index into propSets where the current page epoch's sets begin. */
   propSetsStart: number;
   epoch: number;
+  /** The id of the document, and whether its load event came. */
+  page: string;
+  pageLoaded: boolean;
+  /** The document has the SDK of 1.3.0, whose hello has no id. */
+  oldPage: boolean;
   /** The SDK's port is still the one the frame listens to. */
   sdkLive: boolean;
   /** Epoch whose READY set `ready`; stale after a reload. */
@@ -152,7 +151,7 @@ type Act =
   | { op: "callChild"; f: number; name: string; arg: string }
   | { op: "callParent"; f: number; key: string; arg: string }
   | { op: "callGhost"; f: number }
-  | { op: "pageReload"; f: number }
+  | { op: "pageReload"; f: number; old: boolean }
   | { op: "srcChange"; f: number; src: string }
   | { op: "disconnect"; f: number }
   | { op: "teardown"; f: number }
@@ -221,6 +220,9 @@ function makeSlot(_rig: Rig, index: number): Slot {
     oldChildLogLength: null,
     propSetsStart: 0,
     epoch: 0,
+    page: "",
+    pageLoaded: false,
+    oldPage: false,
     sdkLive: false,
     readyEpoch: -1,
     calls: [],
@@ -301,6 +303,15 @@ function makeSlot(_rig: Rig, index: number): Slot {
   return slot;
 }
 
+const PAGE_KEY = Symbol.for("@zomme/frame/page");
+
+/** The load event of the document in the iframe: once for each document. */
+function loadPage(slot: Slot): void {
+  if (slot.pageLoaded || !slot.iframe || !slot.connected) return;
+  slot.pageLoaded = true;
+  slot.iframe.dispatchEvent(new Event("load"));
+}
+
 function startPage(_rig: Rig, slot: Slot): void {
   const sdk = new FrameSDK();
   slot.sdk = sdk;
@@ -349,6 +360,8 @@ function startPage(_rig: Rig, slot: Slot): void {
       }
     });
   }
+  slot.page = `page-${slot.index}-${slot.epoch}`;
+  (window as unknown as Record<symbol, string>)[PAGE_KEY] = slot.page;
   const promise = sdk.initialize();
   void promise.then(
     () => {
@@ -362,7 +375,7 @@ function startPage(_rig: Rig, slot: Slot): void {
 
 function dispatchHello(_rig: Rig, slot: Slot): void {
   const event = new MessageEvent("message", {
-    data: { type: "__CHILD_HELLO__" },
+    data: { page: slot.oldPage ? undefined : slot.page, type: "__CHILD_HELLO__" },
     origin: new URL(slot.lastSrc).origin,
   });
   (event as unknown as { source: unknown }).source = slot.fakeCW;
@@ -384,13 +397,18 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
   clock: "virtual",
   open: (ctx) => {
     const rig: Rig = { clock: ctx.clock!, slots: [] };
+    // The port of a test calls `onmessage` and then `dispatchEvent`, which in
+    // happy-dom calls `onmessage` too: each message would come twice. The code
+    // under test listens with `onmessage` alone.
+    const port = new MessageChannel().port1;
+    (Object.getPrototypeOf(port) as EventTarget).dispatchEvent = () => true;
+    port.close();
     // The page's `window.parent`: a stand-in that answers each pending
     // page's CHILD_HELLO on the host window, with that page's source.
     const dispatcher = {
-      postMessage: () => {
-        for (const slot of rig.slots) {
-          if (slot.sdk && !slot.sdk.isInitialized) dispatchHello(rig, slot);
-        }
+      postMessage: (message: { page?: string }) => {
+        const slot = rig.slots.find((item) => item.page === message.page);
+        if (slot?.sdk) dispatchHello(rig, slot);
       },
     };
     Object.defineProperty(window, "parent", { value: dispatcher, configurable: true });
@@ -439,7 +457,7 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
             window.dispatchEvent(event);
             await flush(rig);
           }
-          s.pendingInits = [];
+          loadPage(s);
           s.settleDone = true;
         }
         await rig.clock.advanceMs(700);
@@ -491,22 +509,7 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
         return;
       }
       case "load": {
-        if (slot?.sdk?.isInitialized) {
-          // A load after a page opened is a reload: the document loads
-          // first (the host resets and sends INIT), then the new page
-          // starts and its hello re-sends INIT if needed.
-          slot.oldSdk = slot.sdk;
-          slot.oldChildLog = slot.childLog;
-          slot.oldChildLogLength = slot.childLog.length;
-          slot.sdk.cleanup();
-          slot.sdk = null;
-          slot.pendingInits = [];
-          slot?.iframe?.dispatchEvent(new Event("load"));
-          startPage(rig, slot);
-        } else {
-          slot.pendingInits = [];
-          slot?.iframe?.dispatchEvent(new Event("load"));
-        }
+        if (slot) loadPage(slot);
         await flush(rig);
         return;
       }
@@ -762,7 +765,8 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
           slot.sdk = null;
         }
         slot.pendingInits = [];
-        slot.iframe?.dispatchEvent(new Event("load"));
+        slot.pageLoaded = false;
+        slot.oldPage = act.old;
         startPage(rig, slot);
         await flush(rig);
         return;
@@ -782,13 +786,12 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
           slot.sdk = null;
         }
         slot.frame.setAttribute("src", act.src);
-        if (!rig.slots.some((other) => other !== slot && other.sdk && !other.sdk.isInitialized)) {
-          startPage(rig, slot);
-        }
         slot.lastSrc = act.src;
         const iframe = slot.frame.querySelector("iframe") as HTMLIFrameElement | null;
         if (iframe && iframe !== slot.iframe) {
           slot.iframe = iframe;
+          slot.pageLoaded = false;
+          slot.oldPage = false;
           slot.fakeCW = {
             postMessage: (message: unknown, _origin: string, transfer: Transferable[] = []) => {
               for (const item of transfer) {
@@ -805,6 +808,9 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
             value: slot.fakeCW,
             configurable: true,
           });
+        }
+        if (!rig.slots.some((other) => other !== slot && other.sdk && !other.sdk.isInitialized)) {
+          startPage(rig, slot);
         }
         await flush(rig);
         return;
@@ -852,6 +858,8 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
         const iframe = slot.frame.querySelector("iframe") as HTMLIFrameElement | null;
         if (iframe && iframe !== slot.iframe) {
           slot.iframe = iframe;
+          slot.pageLoaded = false;
+          slot.oldPage = false;
           slot.fakeCW = {
             postMessage: (message: unknown, _origin: string, transfer: Transferable[] = []) => {
               slot.pendingInits.push({ message, transfer: [...transfer] });
@@ -890,6 +898,8 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
         const iframe = slot.frame.querySelector("iframe") as HTMLIFrameElement | null;
         if (iframe && iframe !== slot.iframe) {
           slot.iframe = iframe;
+          slot.pageLoaded = false;
+          slot.oldPage = false;
           slot.fakeCW = {
             postMessage: (message: unknown, _origin: string, transfer: Transferable[] = []) => {
               slot.pendingInits.push({ message, transfer: [...transfer] });
@@ -914,6 +924,7 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
           connected: slot.connected,
           ready: slot.ready,
           hasSdk: slot.sdk !== null,
+          pageLoaded: slot.pageLoaded,
           sdkInitialized: slot.sdk?.isInitialized ?? false,
           initOutcome: slot.initOutcome,
           pendingInits: slot.pendingInits.length,
@@ -938,7 +949,8 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
                       VALUE_KEYS.includes(key) ||
                       ATTR_KEYS.includes(key) ||
                       FN_KEYS.includes(key) ||
-                      key === "burstFn",
+                      key === "burstFn" ||
+                      key === "blob",
                   )
                   .map(([key, value]) => [key, safeValue(value)]),
               )
@@ -1015,6 +1027,7 @@ const conv = host<Rig, Act, void, Record<string, unknown>>({
 });
 
 interface SlotSnap {
+  pageLoaded: boolean;
   connected: boolean;
   ready: boolean;
   hasSdk: boolean;
@@ -1073,7 +1086,7 @@ export default test<Act, null, { conv: typeof conv }>({
       const otherPending = Object.values(snap).some(
         (other) => other.hasSdk && !other.sdkInitialized,
       );
-      if (!otherPending) choices.push(choice<Act>({ op: "load", f }, 2));
+      if (!s.pageLoaded && s.connected) choices.push(choice<Act>({ op: "load", f }, 2));
       choices.push(choice<Act>({ op: "hello", f }, 3));
       if ((!s.hasSdk || s.initOutcome === "error") && !s.tornDown && s.connected && !otherPending)
         choices.push(choice<Act>({ op: "initPage", f }, 3));
@@ -1119,7 +1132,8 @@ export default test<Act, null, { conv: typeof conv }>({
         }
         choices.push(choice<Act>({ op: "callGhost", f }, 1));
       }
-      if (s.hasSdk && !otherPending) choices.push(choice<Act>({ op: "pageReload", f }, 1));
+      if (s.hasSdk && s.connected && !otherPending)
+        for (const old of [false, true]) choices.push(choice<Act>({ op: "pageReload", f, old }, 1));
       if (s.connected) {
         for (const src of SRCS) {
           if (src !== s.props?.src && !otherPending)
@@ -1178,8 +1192,7 @@ export default test<Act, null, { conv: typeof conv }>({
       // change-not-told: every post-ready change reaches the watch, in
       // order. In-flight changes may also arrive here (flushed after
       // the taken INIT), so the expected ready changes must appear as a
-      // subsequence. A change delivered twice shows as two consecutive
-      // entries with the same key and new value: that is a defect.
+      // subsequence.
       const epochSets = s.propSets.slice(s.propSetsStart ?? 0);
       const expected = epochSets.filter((p) => p.phase === "ready" && p.kind !== "buffer");
       let cursor = 0;
@@ -1201,12 +1214,14 @@ export default test<Act, null, { conv: typeof conv }>({
           `${name}: ${set.key} never told in ${JSON.stringify(s.watchLog)}`,
         );
       }
-      // Note: a single _sendPropUpdate reaches the watch twice under
-      // the virtual clock in this stand-in (one send, two handler
-      // invocations, verified by wrapping both sides), while events
-      // over the same port arrive exactly once. The subsequence match
-      // above therefore tolerates a repeated watch entry for the same
-      // change; a change that never arrives still fails.
+      // change-twice: what the watch says changed did change.
+      for (const entry of s.watchLog) {
+        for (const [key, [now, before]] of Object.entries(entry)) {
+          // The settle sends the same probe each time.
+          if (key === "__probe__" || now === "__function__" || now === "__buffer__") continue;
+          assert(now !== before, "change-twice", `${name}: ${key} ${JSON.stringify(s.watchLog)}`);
+        }
+      }
     }
 
     if (!Object.values(snap).every((s) => s.settleDone)) return;
@@ -1243,20 +1258,14 @@ export default test<Act, null, { conv: typeof conv }>({
 
       // Events, in order: the log's sequence numbers must equal the
       // expected ones, in the order the emitting side sent them.
-      // Consecutive duplicates are collapsed: under the virtual clock
-      // one send reaches the other side twice (verified by wrapping
-      // both the send and the port handler: one send, two deliveries),
-      // while the production code sends each message once. A sequence
-      // that never arrives still fails.
-      const dedupe = (seqs: number[]) => seqs.filter((seq, i) => i === 0 || seq !== seqs[i - 1]);
+      // One more or one less fails.
       assert(
-        JSON.stringify(dedupe(s.hostLog.map((e) => e.seq))) === JSON.stringify(s.expectedHostSeqs),
+        JSON.stringify(s.hostLog.map((e) => e.seq)) === JSON.stringify(s.expectedHostSeqs),
         "event-lost",
         `${name} hostLog ${JSON.stringify(s.hostLog.map((e) => e.seq))} vs ${JSON.stringify(s.expectedHostSeqs)}`,
       );
       assert(
-        JSON.stringify(dedupe(s.childLog.map((e) => e.seq))) ===
-          JSON.stringify(s.expectedChildSeqs),
+        JSON.stringify(s.childLog.map((e) => e.seq)) === JSON.stringify(s.expectedChildSeqs),
         "event-lost",
         `${name} childLog ${JSON.stringify(s.childLog.map((e) => e.seq))} vs ${JSON.stringify(s.expectedChildSeqs)}`,
       );
@@ -1352,20 +1361,21 @@ export default test<Act, null, { conv: typeof conv }>({
           }
         }
       }
+      // Host events with a function, nested buffers in props, a burst of
+      // re-sets of one function, and a buffer set twice are covered by
+      // the unit tests of this brief: the model cannot force a GC, so
+      // functions-pile-up is proven there with Bun.gc(true).
       if (s.childLog.some((e) => e.withFn && e.fnKind === "token")) {
-        knownBug("host-event-function-not-deserialized", { issue: name });
+        assert(false, "host-event-function-not-deserialized", `${name} child fn token`);
       }
       if (s.props) {
         const bufferSet = [...s.propSets].reverse().find((p) => p.kind === "buffer");
         if (bufferSet && bufferSet.phase === "ready" && s.props.blob !== "__buffer__") {
-          knownBug("arraybuffer-nested-lost", { issue: name });
+          assert(false, "arraybuffer-nested-lost", name);
         }
       }
-      if (s.burstDelta !== null && s.burstDelta > 1) {
-        knownBug("functions-pile-up", { issue: `${name} delta ${s.burstDelta}` });
-      }
       if (s.maxBufferTransfers >= 2) {
-        knownBug("arraybuffer-sent-twice", { issue: name });
+        assert(false, "arraybuffer-sent-twice", name);
       }
     }
   },

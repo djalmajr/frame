@@ -36,36 +36,51 @@ describe("ArrayBuffer", () => {
     });
   });
 
-  test(
-    "an ArrayBuffer nested in an event object",
-    { tags: ["known-defect"], fail: "nested transferable serializes to {} through flatted" },
-    async ({ app, browser, screen }) => {
-      await openReady(app, browser, screen);
-      await hostCall(browser, `window.__host.emitBufferNested()`);
-      await expect(guestFrame(browser).getByTestId("guest-events")).toContainText(
-        '"bytes": [ 1, 2, 3, 4 ]',
-        {
-          timeout: 10_000,
-        },
-      );
-    },
-  );
+  test("an ArrayBuffer nested in an event object", async ({ app, browser, screen }) => {
+    await openReady(app, browser, screen);
+    await hostCall(browser, `window.__host.emitBufferNested()`);
+    await expect(guestFrame(browser).getByTestId("guest-events")).toContainText(
+      '"bytes": [ 1, 2, 3, 4 ]',
+      {
+        timeout: 10_000,
+      },
+    );
+  });
 
-  test(
-    "an ArrayBuffer in a property",
-    {
-      tags: ["known-defect"],
-      fail: "a prop value is nested in the props object, so it serializes to {} through flatted",
-    },
-    async ({ app, browser, screen }) => {
-      await openReady(app, browser, screen);
-      await hostCall(browser, `window.__host.setProp("binary", new Uint8Array([ 8, 9 ]).buffer)`);
-      await expect(guestFrame(browser).getByTestId("guest-props")).toContainText(
-        '"bytes": [ 8, 9 ]',
-        {
-          timeout: 10_000,
-        },
-      );
-    },
-  );
+  test("an ArrayBuffer in a property", async ({ app, browser, screen }) => {
+    await openReady(app, browser, screen);
+    await hostCall(browser, `window.__host.setProp("binary", new Uint8Array([ 8, 9 ]).buffer)`);
+    await expect(guestFrame(browser).getByTestId("guest-props")).toContainText(
+      '"bytes": [ 8, 9 ]',
+      {
+        timeout: 10_000,
+      },
+    );
+  });
+
+  test("an ImageBitmap in a property can be sent again", async ({ app, browser, screen }) => {
+    await openReady(app, browser, screen);
+    await hostCall(browser, `window.__host.setPropBitmapTwice("bitmap")`);
+    await expect(guestFrame(browser).getByTestId("guest-props")).toContainText(
+      '"imageBitmap": true',
+      {
+        timeout: 10_000,
+      },
+    );
+  });
+
+  test("a property buffer is copied, so the host can send it again", async ({
+    app,
+    browser,
+    screen,
+  }) => {
+    await openReady(app, browser, screen);
+    await hostCall(browser, `window.__host.setPropTwice("binary")`);
+    await expect(guestFrame(browser).getByTestId("guest-props")).toContainText(
+      '"bytes": [ 8, 9 ]',
+      {
+        timeout: 10_000,
+      },
+    );
+  });
 });

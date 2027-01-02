@@ -423,6 +423,22 @@ describe("FrameSDK", () => {
       expect(handler).toHaveBeenCalledWith({ value: 42 });
     });
 
+    it("should deserialize a function token in EVENT data", () => {
+      const handler = mock(() => {});
+      sdk.on("with-callback", handler);
+
+      deliver({
+        type: MessageType.EVENT,
+        name: "with-callback",
+        data: { callback: { __fn: "fn-1", __meta: { name: "cb" } } },
+      });
+
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect(typeof (handler.mock.calls[0]?.[0] as { callback: unknown }).callback).toBe(
+        "function",
+      );
+    });
+
     it("should remove event listener with off()", () => {
       const handler = mock(() => {});
       sdk.on("test-event", handler);
@@ -744,6 +760,59 @@ describe("FrameSDK", () => {
       );
       expect(releaseCall).toBeDefined();
       expect(releaseCall!.message.fnIds).toContain(fnId);
+    });
+
+    it("goes on in a page that is kept to be shown again", async () => {
+      const { sent } = await initializeSdk();
+      window.dispatchEvent(Object.assign(new Event("pagehide"), { persisted: true }));
+      sdk.emit("still-here");
+      expect(sent.at(-1)?.message.payload.name).toBe("still-here");
+    });
+
+    it("sends what came before initialize in the order it was asked, without what was taken back", async () => {
+      sdk.register("first", () => 1);
+      sdk.emit("loaded");
+      const takeBack = sdk.register("never", () => 2);
+      takeBack();
+      const late = sdk.register("late", () => 3);
+      const { sent } = await initializeSdk();
+      late();
+      expect(
+        sent
+          .filter((item) => item.message.type === MessageType.CUSTOM_EVENT)
+          .map(({ message: { payload } }) => [payload.name, Object.keys(payload.data ?? {})]),
+      ).toEqual([
+        ["register", ["first"]],
+        ["loaded", []],
+        ["register", ["late"]],
+        ["unregister", ["functions"]],
+      ]);
+    });
+
+    it("ends an initialize that still waits, and the next one is on its own", async () => {
+      const first = sdk.initialize();
+      sdk.cleanup();
+      const { sent } = await initializeSdk();
+      await expect(first).rejects.toThrow("cleanup() came before");
+      expect(sdk.isInitialized).toBe(true);
+      expect(sent.filter((item) => item.message.type === MessageType.READY)).toHaveLength(1);
+    });
+
+    it("is another page for the host after a cleanup", async () => {
+      const page = (sent: any[]) =>
+        sent.find((item) => item.message.type === MessageType.READY)?.message.page;
+      const before = page((await initializeSdk()).sent);
+      sdk.cleanup();
+      const after = page((await initializeSdk()).sent);
+      expect(before).toBeTypeOf("string");
+      expect(after).toBeTypeOf("string");
+      expect(after).not.toBe(before);
+    });
+
+    it("says hello and ready with one id for the page", async () => {
+      const { sent } = await initializeSdk();
+      const ready = sent.find((item) => item.message.type === MessageType.READY);
+      expect(ready?.message.page).toBeTypeOf("string");
     });
 
     it("should clear listeners and watchers on cleanup", async () => {

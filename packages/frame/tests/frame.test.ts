@@ -349,7 +349,10 @@ describe("Frame", () => {
     it("should intercept register events and store child functions", () => {
       (frame as any)._handleMessageFromIframe({
         type: MessageType.CUSTOM_EVENT,
-        payload: { name: "register", data: { refresh: { __fn: "fn-1" } } },
+        payload: {
+          name: "register",
+          data: { refresh: { __fn: "fn-1", __meta: { name: "refresh" } } },
+        },
       });
 
       expect(frame._registeredFunctions.has("refresh")).toBe(true);
@@ -578,6 +581,91 @@ describe("Frame", () => {
       expect(posted).toHaveLength(2);
       expect(posted[1].message.type).toBe(MessageType.INIT);
       expect(posted[1].message.payload.src).toBe(SRC);
+    });
+
+    const hello = (source: unknown, page?: string) =>
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: { page, type: MessageType.CHILD_HELLO },
+          source,
+        } as any),
+      );
+    /** A page that is ready by its hello, before the load event of the iframe. */
+    const readyBeforeLoad = async () => {
+      const readyHandler = mock(() => {});
+      frame.addEventListener("ready", readyHandler);
+      (frame as any)._initialize();
+      const realIframe = frame.__iframe;
+      const { iframe, posted } = createMockIframe();
+      frame.__iframe = iframe as any;
+      hello(iframe.contentWindow, "page-1");
+      const port = posted[0].transfer[0] as MessagePort;
+      childPorts.push(port);
+      const received: any[] = [];
+      port.onmessage = (event: any) => received.push(event.data);
+      port.postMessage({ page: "page-1", type: MessageType.READY });
+      await tick();
+      expect(frame.isReady).toBe(true);
+      return {
+        iframe,
+        load: () => realIframe.dispatchEvent(new Event("load")),
+        posted,
+        readyHandler,
+        received,
+      };
+    };
+
+    it("keeps the page that was ready before its own load", async () => {
+      const { load, posted, readyHandler, received } = await readyBeforeLoad();
+      load();
+      expect(frame.isReady).toBe(true);
+      frame.emit("still-here");
+      await tick();
+      expect(received.at(-1)).toMatchObject({ name: "still-here", type: MessageType.EVENT });
+      expect(posted).toHaveLength(1);
+      expect(readyHandler).toHaveBeenCalledTimes(1);
+      // The next load is of another page.
+      load();
+      expect(frame.isReady).toBe(false);
+      expect(posted).toHaveLength(2);
+    });
+
+    it("answers the hello of another page at once, and its load after it changes nothing", async () => {
+      const { iframe, load, posted, readyHandler } = await readyBeforeLoad();
+      load();
+      hello(iframe.contentWindow, "page-1");
+      hello(iframe.contentWindow);
+      expect(posted).toHaveLength(1);
+
+      hello(iframe.contentWindow, "page-2");
+      expect(frame.isReady).toBe(false);
+      expect(posted).toHaveLength(2);
+      const port = posted[1].transfer[0] as MessagePort;
+      childPorts.push(port);
+      port.postMessage({ page: "page-2", type: MessageType.READY });
+      await tick();
+      load();
+      expect(frame.isReady).toBe(true);
+      expect(posted).toHaveLength(2);
+      expect(readyHandler).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps a change made between the hello and the load", async () => {
+      (frame as any)._initialize();
+      const realIframe = frame.__iframe;
+      const { iframe, posted } = createMockIframe();
+      frame.__iframe = iframe as any;
+      hello(iframe.contentWindow, "page-1");
+      (frame as any).theme = "dark";
+      realIframe.dispatchEvent(new Event("load"));
+      // The page takes the first INIT, which does not have the change.
+      const port = posted[0].transfer[0] as MessagePort;
+      childPorts.push(port);
+      const received: any[] = [];
+      port.onmessage = (event: any) => received.push(event.data);
+      port.postMessage({ page: "page-1", type: MessageType.READY });
+      await tick();
+      expect(received).toEqual([{ payload: { theme: "dark" }, type: MessageType.PROPS_UPDATE }]);
     });
 
     it("should ignore a CHILD_HELLO after ready", () => {

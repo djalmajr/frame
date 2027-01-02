@@ -24,6 +24,19 @@ const logger = createLogger("frameSDK");
  */
 type EventHandler = (data: unknown) => void | Promise<void>;
 
+const PAGE_KEY = Symbol.for("@zomme/frame/page");
+const pageIds = () => window as unknown as Record<symbol, string | undefined>;
+
+/**
+ * The id of this page, so that the host tells a page that reloaded from one
+ * more hello of the page it has. Two copies of the SDK in a page share it.
+ */
+function pageId(): string {
+  const ids = pageIds();
+  ids[PAGE_KEY] ??= crypto.randomUUID();
+  return ids[PAGE_KEY];
+}
+
 /**
  * SDK for frame applications to communicate with the parent
  *
@@ -82,11 +95,10 @@ export class FrameSDK {
 
   // Handler references for cleanup
   #portMessageHandler?: (event: MessageEvent) => void;
-  #pagehideHandler?: () => void;
-  // Emits and registrations made before initialize() completes, sent once
-  // the port is adopted (after READY, so the host has the port ready).
-  #pendingEmits: Array<{ data?: unknown; eventName: string }> = [];
-  #pendingRegistrations: Array<{ cancelled: boolean; fn: CallableFunction; name: string }> = [];
+  #pagehideHandler?: (event: PageTransitionEvent) => void;
+  // What was emitted or registered before initialize() completes, in order:
+  // sent once the host has the port (right after READY).
+  #waiting: Array<() => void> = [];
 
   // Flag to prevent processing multiple INIT messages
   #initialized = false;
@@ -98,6 +110,8 @@ export class FrameSDK {
   // arrives the duplicate-INIT guard (#initialized) makes the second handler
   // bail WITHOUT resolving — leaving that caller's promise forever pending.
   #initPromise?: Promise<void>;
+  /** Ends an initialize() that waits for INIT. */
+  #cancelInit?: (error: Error) => void;
 
   /**
    * Check if the SDK has been initialized
@@ -180,6 +194,7 @@ export class FrameSDK {
       let timeoutId: ReturnType<typeof setTimeout> | undefined;
       let messageHandler: ((event: MessageEvent) => void) | undefined;
       let helloTimer: ReturnType<typeof setInterval> | undefined;
+      const page = pageId();
 
       const stopHello = () => {
         if (helloTimer !== undefined) {
@@ -200,8 +215,10 @@ export class FrameSDK {
         // A refused attempt leaves no state behind: a later initialize()
         // starts from a fresh listener.
         this.#initialized = false;
+        this.#cancelInit = undefined;
         reject(error);
       };
+      this.#cancelInit = fail;
 
       // Setup timeout to prevent indefinite wait
       timeoutId = setTimeout(() => {
@@ -245,6 +262,7 @@ export class FrameSDK {
 
         // Mark as initialized immediately to prevent race condition
         this.#initialized = true;
+        this.#cancelInit = undefined;
 
         // INIT accepted: this listener's job is done. Removal happens here,
         // not via { once: true } — `once` would drop the listener on the
@@ -260,9 +278,9 @@ export class FrameSDK {
         this.#port = event.ports[0];
 
         // Initialize function manager
-        this.#functionManager = new FunctionManager((msg, transferables = []) => {
-          this._sendToParent(msg, transferables);
-        });
+        this.#functionManager = new FunctionManager((msg, transferables = []) =>
+          this._sendToParent(msg, transferables),
+        );
 
         // Deserialize props (may contain functions from parent)
         this.props = this.#functionManager.deserialize(message.payload) as FrameProps;
@@ -274,15 +292,16 @@ export class FrameSDK {
         // Clean up only when the page really goes away. beforeunload
         // also fires for navigations that do not happen (mailto:),
         // which would end a conversation that should continue.
-        this.#pagehideHandler = () => {
-          this.cleanup();
+        // A page kept to be shown again (`persisted`) goes on as it was.
+        this.#pagehideHandler = (event) => {
+          if (!event.persisted) this.cleanup();
         };
         window.addEventListener("pagehide", this.#pagehideHandler);
 
-        this._sendToParent({ type: MessageEvent.READY });
+        this._sendToParent({ page, type: MessageEvent.READY });
 
         // What was asked before initialize() now has a port.
-        this._flushPreInit();
+        for (const send of this.#waiting.splice(0)) send();
 
         resolve();
       };
@@ -297,7 +316,7 @@ export class FrameSDK {
       // a corrida nos dois sentidos, seja qual lado subir por último.
       if (window.parent && window.parent !== window) {
         const sayHello = () => {
-          window.parent.postMessage({ type: MessageEvent.CHILD_HELLO }, "*");
+          window.parent.postMessage({ page, type: MessageEvent.CHILD_HELLO }, "*");
         };
         sayHello();
         helloTimer = setInterval(sayHello, 700);
@@ -307,12 +326,14 @@ export class FrameSDK {
     // A failed attempt must not poison future ones: drop the memo on
     // rejection so a caller can retry with a fresh listener + CHILD_HELLO
     // (every failure path above already removed the old listener).
-    this.#initPromise = this.#initPromise.catch((error) => {
-      this.#initPromise = undefined;
+    const attempt: Promise<void> = this.#initPromise.catch((error) => {
+      // A cleanup() may have been followed by another attempt already.
+      if (this.#initPromise === attempt) this.#initPromise = undefined;
       throw error;
     });
+    this.#initPromise = attempt;
 
-    return this.#initPromise;
+    return attempt;
   }
 
   /**
@@ -397,7 +418,7 @@ export class FrameSDK {
           logger.warn("Invalid EVENT message:", message);
           return;
         }
-        this._emitLocalEvent(eventMsg.name, eventMsg.data);
+        this._emitLocalEvent(eventMsg.name, this.#functionManager.deserialize(eventMsg.data));
         break;
       }
 
@@ -464,24 +485,15 @@ export class FrameSDK {
    * frameSDK.emit('user-action', { type: 'click', id: 123 });
    * ```
    */
-  private _flushPreInit(): void {
-    for (const pending of this.#pendingEmits.splice(0)) {
-      this.emit(pending.eventName, pending.data);
-    }
-    for (const entry of this.#pendingRegistrations.splice(0)) {
-      if (!entry.cancelled) this.emit("register", { [entry.name]: entry.fn });
-    }
-  }
-
   emit(eventName: string, data?: unknown) {
     if (!eventName || !/^[a-zA-Z0-9_:.-]+$/.test(eventName)) {
       logger.error("Invalid event name:", eventName);
       return;
     }
 
-    // Before initialize() there is no port yet: queue, do not throw.
-    if (!this.#initialized || !this.#functionManager) {
-      this.#pendingEmits.push({ data, eventName });
+    // Before initialize() there is no port yet: it goes after READY.
+    if (!this.#initialized) {
+      this.#waiting.push(() => this.emit(eventName, data));
       return;
     }
 
@@ -561,27 +573,17 @@ export class FrameSDK {
       throw new TypeError("First parameter must be a string (name) or object (functions)");
     }
 
-    // Before initialize() there is no port yet: queue, do not throw.
-    // The returned function cancels a queued registration, or
-    // unregisters once it has been sent.
-    if (!this.#initialized || !this.#functionManager) {
-      const entries = Object.entries(functionsToRegister).map(([name, fn]) => ({
-        cancelled: false,
-        fn,
-        name,
-      }));
-      this.#pendingRegistrations.push(...entries);
+    // Before initialize() there is no port yet: it goes after READY, unless
+    // it is taken back before.
+    if (!this.#initialized) {
+      let unregister: (() => void) | undefined;
+      const send = () => {
+        unregister = this.register(functionsToRegister);
+      };
+      this.#waiting.push(send);
       return () => {
-        const wasPending = entries.some((entry) => this.#pendingRegistrations.includes(entry));
-        for (const entry of entries) entry.cancelled = true;
-        if (wasPending) {
-          // Never sent: drop it and say nothing.
-          this.#pendingRegistrations = this.#pendingRegistrations.filter(
-            (pending) => !pending.cancelled,
-          );
-        } else if (this.#initialized) {
-          this.emit("unregister", { functions: Object.keys(functionsToRegister) });
-        }
+        this.#waiting = this.#waiting.filter((item) => item !== send);
+        unregister?.();
       };
     }
 
@@ -758,8 +760,8 @@ export class FrameSDK {
     this._eventListeners.clear();
     this._watchHandlers.clear();
     this._propOldValues.clear();
-    this.#pendingEmits = [];
-    this.#pendingRegistrations = [];
+    this.#waiting = [];
+    this.#cancelInit?.(new Error("[frameSDK] cleanup() came before the INIT message"));
 
     // Remove pagehide handler
     if (this.#pagehideHandler) {
@@ -780,6 +782,8 @@ export class FrameSDK {
     if (this.#port) {
       this.#port.onmessage = null;
       this.#port.close();
+      // This conversation ended: an initialize() after it is a new page for the host.
+      pageIds()[PAGE_KEY] = undefined;
     }
     this.#port = undefined as never;
     this.#portMessageHandler = undefined;

@@ -36,23 +36,67 @@ describe("events in both directions", () => {
     });
   });
 
-  test(
-    "host to guest with a function in the data",
-    {
-      tags: ["known-defect"],
-      fail: "SDK EVENT path does not deserialize event data, so a function arrives as a raw __fn token",
-    },
-    async ({ app, browser, screen }) => {
-      await openReady(app, browser, screen);
-      await hostCall(browser, `window.__host.emitWithCallback("with-callback")`);
-      await expect(guestFrame(browser).getByTestId("guest-callback-results")).toContainText(
-        "host-saw:from-guest",
-        {
-          timeout: 10_000,
-        },
-      );
-    },
-  );
+  test("host to guest with a function in the data", async ({ app, browser, screen }) => {
+    await openReady(app, browser, screen);
+    await hostCall(browser, `window.__host.emitWithCallback("with-callback")`);
+    await expect(guestFrame(browser).getByTestId("guest-callback-results")).toContainText(
+      "host-saw:from-guest",
+      {
+        timeout: 10_000,
+      },
+    );
+  });
+
+  test("host to guest with Date, Map, Set, RegExp and typed arrays", async ({
+    app,
+    browser,
+    screen,
+  }) => {
+    await openReady(app, browser, screen);
+    await hostCall(browser, `window.__host.emitRich()`);
+    await expect(guestFrame(browser).getByTestId("guest-events")).toContainText(
+      '"date": "2027-01-02T00:00:00.000Z"',
+      { timeout: 10_000 },
+    );
+    await expect(guestFrame(browser).getByTestId("guest-events")).toContainText(
+      '"map": [ [ "k", 1 ] ]',
+      {
+        timeout: 10_000,
+      },
+    );
+    await expect(guestFrame(browser).getByTestId("guest-events")).toContainText(
+      '"set": [ "a", "b" ]',
+      { timeout: 10_000 },
+    );
+    await expect(guestFrame(browser).getByTestId("guest-events")).toContainText(
+      '"regexp": "ab+c"',
+      { timeout: 10_000 },
+    );
+    await expect(guestFrame(browser).getByTestId("guest-events")).toContainText(
+      '"bytes": [ 1, 2, 3 ]',
+      { timeout: 10_000 },
+    );
+  });
+
+  test("host to guest with the error of a cancelled request", async ({ app, browser, screen }) => {
+    await openReady(app, browser, screen);
+    await hostCall(browser, `window.__host.emitCancelled()`);
+    const events = guestFrame(browser).getByTestId("guest-events");
+    await expect(events).toContainText('"name": "AbortError"', { timeout: 10_000 });
+    await expect(events).toContainText('"name": "TypeError"');
+    await expect(events).toContainText("beside the error");
+  });
+
+  test("host to guest with a function inside a Map", async ({ app, browser, screen }) => {
+    await openReady(app, browser, screen);
+    await hostCall(browser, `window.__host.emitMapCallback()`);
+    await expect(guestFrame(browser).getByTestId("guest-callback-results")).toContainText(
+      "host-saw:from-guest",
+      {
+        timeout: 10_000,
+      },
+    );
+  });
 
   test("guest to host with a function in the data", async ({ app, browser, screen }) => {
     await openReady(app, browser, screen);

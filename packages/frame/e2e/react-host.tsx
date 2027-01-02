@@ -4,6 +4,11 @@ import { Frame } from "@zomme/frame-react";
 import { createElement as h, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 
+// Measurement fixture: lets the e2e read how many functions the host
+// registry holds after a call arrives.
+(window as unknown as Record<string, unknown>).__TEST_ENV__ = true;
+(window as unknown as Record<string, unknown>).__reactHost = { frame: null as unknown };
+
 function App() {
   const [theme, setTheme] = useState("light");
   const [status, setStatus] = useState("loading");
@@ -61,7 +66,12 @@ function App() {
         theme,
         count: 2,
         save,
-        onReady: () => setStatus("ready"),
+        onReady: () => {
+          setStatus("ready");
+          (window as unknown as Record<string, unknown>).__reactHost = {
+            frame: frameRef.current,
+          };
+        },
         onError: () => setStatus("error"),
         onHello: (event: CustomEvent) =>
           setEvents((previous) => [...previous, (event as CustomEvent).detail]),

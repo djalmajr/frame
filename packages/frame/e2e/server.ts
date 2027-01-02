@@ -16,6 +16,13 @@ const types: Record<string, string> = {
 const fetch = async (request: Request) => {
   const url = new URL(request.url);
   const path = url.pathname === "/" ? "/host.html" : url.pathname;
+  // An image that takes `ms` to come: it holds the load event of its page.
+  if (path === "/slow.svg") {
+    await Bun.sleep(Number(url.searchParams.get("ms") ?? 0));
+    return new Response(`<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>`, {
+      headers: { "Cache-Control": "no-store", "Content-Type": "image/svg+xml" },
+    });
+  }
   const file = join(root, path.replace(/^\/+/, ""));
   if (!file.startsWith(root)) {
     return new Response("Not found", { status: 404 });

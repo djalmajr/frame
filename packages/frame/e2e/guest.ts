@@ -4,6 +4,15 @@ import { frameSDK } from "@zomme/frame/sdk";
 
 const params = new URLSearchParams(location.search);
 const delay = Number(params.get("delay") ?? 0);
+if (params.has("slow")) {
+  const image = document.createElement("img");
+  image.alt = "slow";
+  image.src = `/slow.svg?ms=${params.get("slow")}`;
+  document.body.append(image);
+}
+window.addEventListener("load", () => {
+  document.documentElement.dataset.loaded = "yes";
+});
 const expectedOrigin = params.get("expectedOrigin") ?? undefined;
 
 const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector) as T;
@@ -20,7 +29,17 @@ const render = (id: string, value: unknown) => {
 };
 
 const describe = (value: unknown): unknown => {
+  if (typeof ImageBitmap !== "undefined" && value instanceof ImageBitmap) {
+    return { imageBitmap: true };
+  }
   if (value instanceof ArrayBuffer) return { bytes: [...new Uint8Array(value)] };
+  if (value instanceof Date) return { date: value.toISOString() };
+  if (value instanceof RegExp) return { regexp: value.source };
+  if (value instanceof Error) return { error: value.message, name: value.name };
+  if (value instanceof Map)
+    return { map: [...value.entries()].map(([k, v]) => [describe(k), describe(v)]) };
+  if (value instanceof Set) return { set: [...value].map(describe) };
+  if (ArrayBuffer.isView(value)) return { bytes: [...new Uint8Array(value.buffer)] };
   if (typeof value === "function") return "<function>";
   if (Array.isArray(value)) return value.map(describe);
   if (value && typeof value === "object") {
@@ -94,6 +113,26 @@ setTimeout(() => {
       frameSDK.on("buffer-event", (data) => {
         events.push({ name: "buffer-event", data: describe(data) });
         render("guest-events", events);
+      });
+      frameSDK.on("rich-event", (data) => {
+        events.push({ name: "rich-event", data: describe(data) });
+        render("guest-events", events);
+      });
+      frameSDK.on("map-callback", (data) => {
+        events.push({ name: "map-callback", data: describe(data) });
+        render("guest-events", events);
+        const callback = (data as { callback?: Map<string, unknown> } | null)?.callback?.get("cb");
+        if (typeof callback === "function") {
+          void (callback as (v: string) => Promise<unknown>)("from-guest")
+            .then((result) => {
+              callbackResults.push(describe(result));
+              render("guest-callback-results", callbackResults);
+            })
+            .catch((error: Error) => {
+              callbackResults.push({ error: error.message });
+              render("guest-callback-results", callbackResults);
+            });
+        }
       });
 
       unregisterEcho = frameSDK.register("echo", async (value: unknown) => value);

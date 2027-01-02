@@ -47,6 +47,32 @@ describe("life", () => {
     await proveConversation(browser, screen);
   });
 
+  test("a page that is ready before its images goes on after them, and after a reload", async ({
+    app,
+    browser,
+    screen,
+  }) => {
+    await app.open("/host.html");
+    await hostCall(
+      browser,
+      `window.__host.mount({ src: "http://127.0.0.1:4322", pathname: "/guest.html?slow=2500" })`,
+    );
+    const loaded = guestFrame(browser).locator("html[data-loaded=yes]");
+    await expectReady(screen);
+    expect(await loaded.count()).toBe(0);
+    await expect(loaded).toHaveCount(1, { timeout: 10_000 });
+    await proveConversation(browser, screen);
+
+    await guestFrame(browser).getByRole("button", "Reload this page").tap();
+    await expect(loaded).toHaveCount(0, { timeout: 10_000 });
+    await expect(guestFrame(browser).getByTestId("guest-status")).toHaveText("ready", {
+      timeout: 2_000,
+    });
+    expect(await loaded.count()).toBe(0);
+    await expect(loaded).toHaveCount(1, { timeout: 10_000 });
+    await proveConversation(browser, screen);
+  });
+
   test("src changes", async ({ app, browser, screen }) => {
     await openReady(app, browser, screen);
     await hostCall(browser, `window.__host.setSrc("http://127.0.0.1:4322")`);

@@ -43,6 +43,27 @@ describe("react host and guest", () => {
     await expect(screen.getByTestId("react-status")).toHaveText("ready", { timeout: 20_000 });
   });
 
+  test("a host function called with the synthetic click event answers in under a second", async ({
+    app,
+    browser,
+    screen,
+  }) => {
+    await app.open("/react-host.html");
+    await expect(screen.getByTestId("react-status")).toHaveText("ready", { timeout: 20_000 });
+    await expect(guestFrame(browser).getByTestId("guest-status")).toHaveText("ready", {
+      timeout: 20_000,
+    });
+    const before = await guestFrame(browser).getByTestId("guest-registry").textContent();
+    await guestFrame(browser).getByRole("button", "Call save with the click event").tap();
+    await expect(screen.getByTestId("react-calls")).toContainText('"kind": "save"', {
+      timeout: 1000,
+    });
+    const after = await guestFrame(browser).getByTestId("guest-registry").textContent();
+    console.log(`guest registry before=${before} after=${after}`);
+    expect(before).toContain("registry: 1");
+    expect(after).toContain("registry: 4");
+  });
+
   test("the guest emits an event the host shows", async ({ app, browser, screen }) => {
     await app.open("/react-host.html");
     await expect(screen.getByTestId("react-status")).toHaveText("ready", { timeout: 20_000 });

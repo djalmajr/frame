@@ -14,7 +14,6 @@ import type {
 const logger = createLogger("z-frame");
 
 interface InitAttempt {
-  epoch: number;
   port: MessagePort;
   snapshot: Record<string, unknown>;
   watermark: number;
@@ -96,10 +95,12 @@ export class Frame extends HTMLElement {
   #ready = false;
   #origin!: string;
   #port!: MessagePort;
-  // One page epoch per iframe load. A load after the first means a new page:
-  // the old port, pending calls and registered functions go away with it.
-  #epoch = 0;
-  #sawLoad = false;
+  // The page in the iframe now. A page is usually ready BEFORE its load event
+  // (its script runs first, the images come later), so that load belongs to it.
+  // Another page is there when a page that already loaded loads again, or when
+  // a hello brings another id than the one of the page that is ready.
+  #pageLoaded = false;
+  #pageId?: string;
   #loadTimer?: ReturnType<typeof setTimeout>;
   #loadErrorHandler?: (event: Event) => void;
   #loadHandler?: (event: Event) => void;
@@ -138,9 +139,9 @@ export class Frame extends HTMLElement {
     super();
 
     // Initialize function manager
-    this.#manager = new FunctionManager((message, transferables = []) => {
-      this._sendToIframe(message, transferables);
-    });
+    this.#manager = new FunctionManager((message, transferables = []) =>
+      this._sendToIframe(message, transferables),
+    );
   }
 
   /**
@@ -414,8 +415,8 @@ export class Frame extends HTMLElement {
    */
   private _initialize(): void {
     if (this.#iframe as unknown) return;
-    this.#epoch += 1;
-    this.#sawLoad = false;
+    this.#pageLoaded = false;
+    this.#pageId = undefined;
     this.#readyTimedOut = false;
     this._setupIframe();
 
@@ -441,14 +442,18 @@ export class Frame extends HTMLElement {
     // (ótimo p/ children que registram cedo — SPAs client-side), reenviamos INIT
     // sempre que o child anuncia prontidão via CHILD_HELLO. Isso cobre children
     // que registram o listener tarde (SSR/code-split) e perderiam o INIT do 'load'.
-    // Um hello após o ready é ignorado: pode ser um hello em voo do READY
-    // anterior. Só um load depois do primeiro é uma página nova.
+    // Depois do ready, um hello com outro id é de uma página nova (recarga); um
+    // hello da própria página, ainda em voo, ou sem id (SDK até 1.3.0) é ignorado.
     this.#helloHandler = (event: MessageEvent) => {
       if (event.source !== this.#iframe?.contentWindow) return;
       if (!event.data || typeof event.data !== "object") return;
-      if ((event.data as { type?: string }).type === MessageEvent.CHILD_HELLO) {
-        this._sendInit();
+      const { page, type } = event.data as { page?: string; type?: string };
+      if (type !== MessageEvent.CHILD_HELLO) return;
+      if (this.#ready && page && page !== this.#pageId) {
+        this._resetForNewPage();
+        this.#pageLoaded = false;
       }
+      this._sendInit();
     };
     window.addEventListener("message", this.#helloHandler);
 
@@ -461,12 +466,10 @@ export class Frame extends HTMLElement {
       clearTimeout(this.#loadTimer);
       this.#loadTimer = undefined;
     }
-    // Every load after the first is a new page in the same iframe,
-    // as is a load while a previous page is already ready.
-    if (this.#sawLoad || this.#ready) {
-      this._resetForNewPage();
-    }
-    this.#sawLoad = true;
+    // The page that is ready had loaded before: this load is of another one.
+    if (this.#ready && this.#pageLoaded) this._resetForNewPage();
+    this.#pageLoaded = true;
+    if (this.#ready) return;
     this._armReadyTimeout();
     this._sendInit();
   }
@@ -494,25 +497,17 @@ export class Frame extends HTMLElement {
     }
   }
 
-  // A new page in the same iframe: drop the old conversation, keep the
-  // element's attributes and properties for the next INIT. INITs already
-  // sent for the new page stay open: the page takes the first one it
-  // receives, and adoption on READY closes the rest.
-  private _resetForNewPage(keep?: InitAttempt): void {
+  // Another page is in the iframe: the conversation of the one that was ready
+  // ends, and the attributes and properties of the element go in the next INIT.
+  private _resetForNewPage(): void {
     this.#ready = false;
-    this.#readyTimedOut = false;
-    this.#epoch += 1;
-    for (const attempt of this.#initAttempts) attempt.epoch = this.#epoch;
-    if (this.#port && (!keep || this.#port !== keep.port)) {
-      this.#port.onmessage = null;
-      this.#port.close();
-      this.#port = undefined as never;
-    }
-    // Reject pending calls at once and drop the old registry; the next
-    // INIT re-registers the host functions from _propValues.
-    this.#manager?.cleanup();
-    this._registeredFunctions?.clear();
-    this.#pendingChanges = [];
+    this.#pageId = undefined;
+    this.#port.onmessage = null;
+    this.#port.close();
+    this.#port = undefined as never;
+    // Pending calls fail at once; the next INIT registers the functions again.
+    this.#manager.cleanup();
+    this._registeredFunctions.clear();
   }
 
   /** Cria e anexa o iframe (sem o canal — o canal é criado a cada _sendInit). */
@@ -579,14 +574,15 @@ export class Frame extends HTMLElement {
    */
   private _sendInit(): void {
     // Só antes do ready; depois disso o canal adotado já está estabelecido.
-    // Um load depois do primeiro zera o ready em _resetForNewPage, então
-    // uma página nova volta a receber INIT por aqui.
+    // Uma página nova zera o ready em _resetForNewPage e volta a receber INIT.
     if (this.#ready || !this.#iframe) return;
     const contentWindow = this.#iframe.contentWindow;
     if (!contentWindow) return;
 
     const props = this._collectAllProps();
-    const { serialized, transferables } = this.#manager.serialize(props);
+    const { serialized, transferables } = this.#manager.serialize(props, {
+      transferBuffers: false,
+    });
 
     // Canal novo a cada envio (load + hello). O child processa apenas o 1º INIT
     // que recebe e responde READY naquela porta; adotamos essa porta abaixo.
@@ -594,7 +590,6 @@ export class Frame extends HTMLElement {
     // para que mudanças feitas depois dela sejam enviadas uma vez só.
     const channel = new MessageChannel();
     const attempt: InitAttempt = {
-      epoch: this.#epoch,
       port: channel.port1,
       snapshot: { ...props },
       watermark: this.#dirtySeq,
@@ -602,12 +597,11 @@ export class Frame extends HTMLElement {
     this.#initAttempts.add(attempt);
     channel.port1.onmessage = (event) => {
       try {
-        if (attempt.epoch !== this.#epoch) return; // página antiga
-        const data = event.data as { type?: string } | null;
+        const data = event.data as { page?: string; type?: string } | null;
         if (data?.type === MessageEvent.READY) {
-          if (this.#ready && this.#port === channel.port1) return; // duplicado
-          if (this.#ready) this._resetForNewPage(attempt);
+          if (this.#ready) return; // duplicado: as outras portas já fecharam
           this.#port = channel.port1;
+          this.#pageId = data.page;
           for (const other of [...this.#initAttempts]) {
             if (other !== attempt) {
               other.port.onmessage = null;
@@ -658,7 +652,9 @@ export class Frame extends HTMLElement {
       if (!attempt || value !== attempt.snapshot[key]) updates[key] = value;
     }
     if (Object.keys(updates).length === 0) return;
-    const { serialized, transferables } = this.#manager.serialize(updates);
+    const { serialized, transferables } = this.#manager.serialize(updates, {
+      transferBuffers: false,
+    });
     this._sendToIframe(
       {
         type: MessageEvent.PROPS_UPDATE,
@@ -686,7 +682,9 @@ export class Frame extends HTMLElement {
       return;
     }
 
-    const { serialized, transferables } = this.#manager.serialize(updates);
+    const { serialized, transferables } = this.#manager.serialize(updates, {
+      transferBuffers: false,
+    });
 
     this._sendToIframe(
       {
@@ -992,7 +990,8 @@ export class Frame extends HTMLElement {
 
     // Reset ready state
     this.#ready = false;
-    this.#sawLoad = false;
+    this.#pageLoaded = false;
+    this.#pageId = undefined;
   }
 
   /**
