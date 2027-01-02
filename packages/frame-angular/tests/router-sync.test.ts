@@ -66,6 +66,7 @@ const guard: CanActivateFn = (_to, state) => {
   const pending = deferredGuards.get(path);
   if (pending) return pending.promise;
   if (path === "/refused") return false;
+  if (path === "/old") return inject(Router).createUrlTree(["/blocked"]);
   if (path === "/blocked") {
     const router = inject(Router);
     return router.createUrlTree(["/about"]);
@@ -74,9 +75,22 @@ const guard: CanActivateFn = (_to, state) => {
 };
 
 const makeRoutes = (): Routes =>
-  ["/", "/about", "/settings", "/blocked", "/refused", "/slow", "/first", "/second", "/person"].map(
-    (path) => ({ path: path.replace(/^\//, ""), component: RootComponent, canActivate: [guard] }),
-  );
+  [
+    "/",
+    "/old",
+    "/about",
+    "/settings",
+    "/blocked",
+    "/refused",
+    "/slow",
+    "/first",
+    "/second",
+    "/person",
+  ].map((path) => ({
+    path: path.replace(/^\//, ""),
+    component: RootComponent,
+    canActivate: [guard],
+  }));
 
 let refs: { destroy: () => void }[] = [];
 let hosts: HTMLElement[] = [];
@@ -347,6 +361,31 @@ describe("setupRouterSync", () => {
     await router.navigateByUrl("/settings");
     expect(emitted).toEqual([told("/settings")]);
     cleanup();
+  });
+
+  test("a host path that two guards send elsewhere is not told back", async () => {
+    const router = await startApp();
+    setupRouterSync(router);
+    await settle();
+    sendPathname("/old");
+    await settle();
+    expect(entered.slice(-3)).toEqual(["/old", "/blocked", "/about"]);
+    expect(router.url).toBe("/about");
+    expect(emitted).toEqual([]);
+    await router.navigateByUrl("/settings");
+    expect(emitted).toEqual([told("/settings")]);
+  });
+
+  test("connected when the page is open: to come back to where it was is told once, and to stay is not", async () => {
+    const router = await startApp();
+    await settle();
+    await router.navigateByUrl("/about");
+    setupRouterSync(router);
+    await router.navigateByUrl("/about", { onSameUrlNavigation: "reload" });
+    expect(emitted).toEqual([]);
+    await router.navigateByUrl("/settings");
+    await router.navigateByUrl("/about");
+    expect(emitted).toEqual([told("/settings"), told("/about")]);
   });
 
   test("a host path the router refuses settles, and the next person navigation is told", async () => {

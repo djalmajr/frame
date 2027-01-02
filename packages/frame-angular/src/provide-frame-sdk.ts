@@ -106,6 +106,7 @@ export function provideFrameSDK(config: FrameSDKConfig = {}): EnvironmentProvide
         const router = inject(Router, { optional: true });
 
         return async () => {
+          let isStandalone = false;
           try {
             // Initialize via FrameSDKService instead of direct frameSDK
             // This ensures FrameSDKService.sdkAvailable is properly updated
@@ -117,7 +118,7 @@ export function provideFrameSDK(config: FrameSDKConfig = {}): EnvironmentProvide
             // sdkAvailable, so a standalone page reaches this branch
             // instead of the catch below.
             if (!frameSDKService.sdkAvailable) {
-              config.onStandalone?.();
+              isStandalone = true;
               return;
             }
 
@@ -134,7 +135,10 @@ export function provideFrameSDK(config: FrameSDKConfig = {}): EnvironmentProvide
             config.onReady?.(injector);
           } catch (error) {
             console.warn("[provideFrameSDK] Running in standalone mode:", error);
-            config.onStandalone?.();
+            isStandalone = true;
+          } finally {
+            // Here and only here, so that one that throws is not called again.
+            if (isStandalone) config.onStandalone?.();
           }
         };
       },

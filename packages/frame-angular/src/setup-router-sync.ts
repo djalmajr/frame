@@ -36,7 +36,7 @@ export function setupRouterSync(router: Router): () => void {
   // An object, because the host can send the same path again meanwhile.
   // `chain` holds the paths the host's navigation passes through when a
   // guard redirects it; `redirecting` marks the cancel that starts one.
-  let awaited: { path: string; chain: string[]; redirecting: boolean } | undefined;
+  let awaited: { chain: string[]; redirecting: boolean } | undefined;
   // The navigation that the page opens with. A guard that sends it elsewhere
   // makes another one, with its own id, and that one opens the page.
   let openingId = 1;
@@ -54,7 +54,7 @@ export function setupRouterSync(router: Router): () => void {
     const isThere = hasQueryOrHash ? router.url === url : pathOf(router.url) === pathOf(url);
     // While another path of the host is on its way, this one takes its place.
     if (isThere && !awaited) return;
-    const mine = { path: pathOf(url), chain: [pathOf(url)], redirecting: false };
+    const mine = { chain: [pathOf(url)], redirecting: false };
     awaited = mine;
     const settle = () => {
       if (awaited === mine) awaited = undefined;
@@ -91,7 +91,7 @@ export function setupRouterSync(router: Router): () => void {
       if (
         event.code === NavigationCancellationCode.Redirect &&
         awaited &&
-        pathOf(event.url) === awaited.path
+        awaited.chain.includes(pathOf(event.url))
       ) {
         awaited.redirecting = true;
       }
@@ -100,9 +100,7 @@ export function setupRouterSync(router: Router): () => void {
     if (event instanceof NavigationStart) {
       if (isOpeningRedirected) openingId = event.id;
       isOpeningRedirected = false;
-      if (awaited?.redirecting && pathOf(event.url) !== awaited.path) {
-        awaited.chain.push(pathOf(event.url));
-      }
+      if (awaited?.redirecting) awaited.chain.push(pathOf(event.url));
       if (awaited) awaited.redirecting = false;
       return;
     }

@@ -124,6 +124,8 @@ describe("FrameSDKService", () => {
     // initialize() sets the first values from frameSDK.props.
     await service.initialize();
     expect(service.props.theme).toBe("light");
+    // A copy, so what somebody kept does not change under them.
+    expect(service.props).not.toBe(frameSDK.props);
     const count = watchHandlers.length;
     expect(count).toBeGreaterThan(0);
     (frameSDK.props as Record<string, unknown>).theme = "dark";
@@ -191,5 +193,20 @@ describe("provideFrameSDK", () => {
     expect(ready).toBe(1);
     expect(standalone).toBe(0);
     expect(onHandlers.has("route-change")).toBe(true);
+  });
+
+  test("an onStandalone that throws is called once", async () => {
+    let standalone = 0;
+    initializeImpl = () => Promise.reject(new Error("no INIT"));
+    const started = startApp([
+      provideFrameSDK({
+        onStandalone: () => {
+          standalone += 1;
+          throw new Error("of the application");
+        },
+      }),
+    ]);
+    await expect(started).rejects.toThrow("of the application");
+    expect(standalone).toBe(1);
   });
 });
