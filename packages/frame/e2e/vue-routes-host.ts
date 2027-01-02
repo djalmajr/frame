@@ -1,9 +1,8 @@
-// Vue routes host: the <Frame> component (compiled from source, see
-// vue-host.ts), with the pathname under the host's control and every
-// navigate event shown in order.
+// Vue routes host: the <Frame> component from @zomme/frame-vue, with the
+// pathname under the host's control and every navigate event shown in order.
 
+import { Frame } from "@zomme/frame-vue";
 import { createApp, h, ref } from "vue";
-import Frame from "../.e2e/vue/Frame";
 
 const App = {
   setup() {

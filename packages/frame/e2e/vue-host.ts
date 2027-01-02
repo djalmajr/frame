@@ -1,10 +1,8 @@
-// Vue host page: the <Frame> component of packages/frame-vue/src/Frame.vue,
-// compiled by e2e/compile-vue.ts (the published dist exports a string, not
-// a component), a guest on another port, and the visible lists of what it
-// received.
+// Vue host page: the <Frame> component from @zomme/frame-vue (its dist),
+// a guest on another port, and the visible lists of what it received.
 
+import { Frame } from "@zomme/frame-vue";
 import { createApp, h, ref } from "vue";
-import Frame from "../.e2e/vue/Frame";
 
 const App = {
   setup() {
@@ -45,17 +43,13 @@ const App = {
       );
     };
 
+    const includeUser = ref(true);
     const onFrame = (instance: unknown) => {
       const exposed = (instance as { elementRef?: HTMLElement | { value?: HTMLElement } } | null)
         ?.elementRef;
       const el =
         exposed && typeof exposed === "object" && "value" in exposed ? exposed.value : exposed;
       frameElement.value = (el as HTMLElement) ?? null;
-      if (el) {
-        (el as HTMLElement).addEventListener("hello", (event) => {
-          events.value = [...events.value, (event as CustomEvent).detail];
-        });
-      }
     };
 
     return () =>
@@ -91,6 +85,16 @@ const App = {
           "Call the guest echo function",
         ),
         h("button", { type: "button", onClick: emitToGuest }, "Emit an event to the guest"),
+        h(
+          "button",
+          {
+            type: "button",
+            onClick: () => {
+              includeUser.value = false;
+            },
+          },
+          "Remove the user",
+        ),
         h(
           "button",
           {
@@ -139,8 +143,15 @@ const App = {
             pathname: "/vue-guest.html",
             theme: theme.value,
             count: 2,
-            user: user.value,
+            ...(includeUser.value ? { user: user.value } : {}),
             save: save.value,
+            enabled: true,
+            "api-url": "https://api.example.com",
+            class: "vue-host-frame",
+            id: "the-frame",
+            style: "height: 260px",
+            "data-kind": "host",
+            "aria-label": "frame",
             onReady: () => {
               status.value = "ready";
             },
@@ -150,6 +161,9 @@ const App = {
             },
             onNavigate: (event: CustomEvent) => {
               events.value = [...events.value, { navigate: event.detail }];
+            },
+            onHello: (event: CustomEvent) => {
+              events.value = [...events.value, event.detail];
             },
           }),
         h("h2", null, "Events from the guest"),

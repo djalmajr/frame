@@ -46,7 +46,7 @@ const expectNavigations = async (screen: any, fixture: RoutesFixture, count: num
   await expect.poll(async () => navigationCount(screen, fixture), { timeout: 10_000 }).toBe(count);
 };
 
-const runRoutes = (name: string, fixture: RoutesFixture, hostToGuestBroken: boolean) => {
+const runRoutes = (name: string, fixture: RoutesFixture) => {
   describe(name, () => {
     test("opening tells no navigate, and the guest opens at the path of the host", async ({
       app,
@@ -81,18 +81,7 @@ const runRoutes = (name: string, fixture: RoutesFixture, hostToGuestBroken: bool
       await expectGuestPath(browser, "/settings");
       expect(await navigationCount(screen, fixture)).toBe(0);
     };
-    test(
-      "the host changes pathname: the guest goes there and tells nothing back",
-      ...(hostToGuestBroken
-        ? [
-            {
-              tags: ["known-defect"],
-              fail: "setupRouterSync watches frameSDK.props, which is not reactive",
-            },
-          ]
-        : []),
-      hostChange,
-    );
+    test("the host changes pathname: the guest goes there and tells nothing back", hostChange);
 
     test("the host changes it and right after the person navigates: the one of the person is told", async ({
       app,
@@ -175,18 +164,7 @@ const runRoutes = (name: string, fixture: RoutesFixture, hostToGuestBroken: bool
       await expectGuestPath(browser, "/about");
       expect(await navigationCount(screen, fixture)).toBe(0);
     };
-    test(
-      "three changes of the host in a row: the guest ends in the last one",
-      ...(hostToGuestBroken
-        ? [
-            {
-              tags: ["known-defect"],
-              fail: "setupRouterSync watches frameSDK.props, which is not reactive",
-            },
-          ]
-        : []),
-      threeChanges,
-    );
+    test("three changes of the host in a row: the guest ends in the last one", threeChanges);
 
     test("back and forward of the browser in the guest", async ({ app, browser, screen }: any) => {
       await openRoutes(fixture, { app, browser, screen });
@@ -225,5 +203,41 @@ const runRoutes = (name: string, fixture: RoutesFixture, hostToGuestBroken: bool
   });
 };
 
-runRoutes("react routes", reactRoutes, false);
-runRoutes("vue routes", vueRoutes, true);
+runRoutes("react routes", reactRoutes);
+runRoutes("vue routes", vueRoutes);
+
+// Vue only: the host path is followed through the guest's router guards
+// before the person navigates.
+describe("vue routes guards", () => {
+  test("the host sends a path the router redirects, then the person navigates", async ({
+    app,
+    browser,
+    screen,
+  }: any) => {
+    await openRoutes(vueRoutes, { app, browser, screen });
+    await setPathname(vueRoutes, browser, "/blocked");
+    await expectGuestPath(browser, "/about");
+    expect(await navigationCount(screen, vueRoutes)).toBe(0);
+    await guestFrame(browser).getByRole("button", "Navigate to /settings").tap();
+    await expect(screen.getByTestId(vueRoutes.navId)).toContainText('"/settings"', {
+      timeout: 10_000,
+    });
+    await expectGuestPath(browser, "/settings");
+  });
+
+  test("the host sends a path the router refuses, then the person navigates", async ({
+    app,
+    browser,
+    screen,
+  }: any) => {
+    await openRoutes(vueRoutes, { app, browser, screen });
+    await setPathname(vueRoutes, browser, "/refused");
+    await expectGuestPath(browser, vueRoutes.initialPath);
+    expect(await navigationCount(screen, vueRoutes)).toBe(0);
+    await guestFrame(browser).getByRole("button", "Navigate to /settings").tap();
+    await expect(screen.getByTestId(vueRoutes.navId)).toContainText('"/settings"', {
+      timeout: 10_000,
+    });
+    await expectGuestPath(browser, "/settings");
+  });
+});

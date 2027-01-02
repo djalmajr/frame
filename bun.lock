@@ -155,7 +155,6 @@
         "@happy-dom/global-registrator": "^20.3.0",
         "@types/react": "^18.3.18",
         "@types/react-dom": "^18.3.5",
-        "@vue/compiler-sfc": "^3.5.13",
         "@zomme/frame-react": "workspace:*",
         "@zomme/frame-solid": "workspace:*",
         "@zomme/frame-vue": "workspace:*",
@@ -217,6 +216,8 @@
       "name": "@zomme/frame-vue",
       "version": "1.1.1",
       "devDependencies": {
+        "@happy-dom/global-registrator": "^20.3.0",
+        "happy-dom": "^20.3.0",
         "typescript": "^5.3.3",
         "vue": "^3.5.13",
         "vue-router": "^4.3.0",

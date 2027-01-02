@@ -8,7 +8,6 @@ bun run build
 bun --cwd ../frame-react run build
 bun --cwd ../frame-solid run build
 bun --cwd ../frame-vue run build
-bun e2e/compile-vue.ts
 # Build from inside e2e/ so the outputs land flat in .e2e/dist, where the
 # html files and the server expect them (entrypoint paths are preserved
 # otherwise, and .e2e/dist/e2e/*.js is never served).

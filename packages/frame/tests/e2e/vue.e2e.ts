@@ -11,18 +11,18 @@ const openReady = async (app: any, browser: any, screen: any) => {
 };
 
 describe("vue host and guest", () => {
-  test(
-    "opening brings the props, with an object and a function among them",
-    { tags: ["known-defect"], fail: "Frame.vue drops props that are not src or sandbox" },
-    async ({ app, browser, screen }) => {
-      await openReady(app, browser, screen);
-      const props = await guestFrame(browser).getByTestId("guest-props").textContent();
-      expect(props).toContain('"theme": "light"');
-      expect(props).toContain('"count": 2');
-      expect(props).toContain('"name": "Ada"');
-      expect(props).toContain('"save": "function"');
-    },
-  );
+  test("opening brings the props, with an object and a function among them", async ({
+    app,
+    browser,
+    screen,
+  }) => {
+    await openReady(app, browser, screen);
+    const props = await guestFrame(browser).getByTestId("guest-props").textContent();
+    expect(props).toContain('"theme": "light"');
+    expect(props).toContain('"count": 2');
+    expect(props).toContain('"name": "Ada"');
+    expect(props).toContain('"save": "function"');
+  });
 
   test("changing the theme arrives", async ({ app, browser, screen }) => {
     await openReady(app, browser, screen);
@@ -34,23 +34,23 @@ describe("vue host and guest", () => {
       .toContain('"theme": "dark"');
   });
 
-  test(
-    "a change of a property, with an object and a function among them",
-    { tags: ["known-defect"], fail: "Frame.vue drops props that are not src or sandbox" },
-    async ({ app, browser, screen }) => {
-      await openReady(app, browser, screen);
-      await screen.getByRole("button", "Change the user and the save function").tap();
-      await expect
-        .poll(async () => guestFrame(browser).getByTestId("guest-props").textContent(), {
-          timeout: 10_000,
-        })
-        .toContain('"name": "Bob"');
-      await guestFrame(browser).getByRole("button", "Call the host save function").tap();
-      await expect(screen.getByTestId("vue-calls")).toContainText('"version": 2', {
+  test("a change of a property, with an object and a function among them", async ({
+    app,
+    browser,
+    screen,
+  }) => {
+    await openReady(app, browser, screen);
+    await screen.getByRole("button", "Change the user and the save function").tap();
+    await expect
+      .poll(async () => guestFrame(browser).getByTestId("guest-props").textContent(), {
         timeout: 10_000,
-      });
-    },
-  );
+      })
+      .toContain('"name": "Bob"');
+    await guestFrame(browser).getByRole("button", "Call the host save function").tap();
+    await expect(screen.getByTestId("vue-calls")).toContainText('"version": 2', {
+      timeout: 10_000,
+    });
+  });
 
   test("the host calls the guest echo function", async ({ app, browser, screen }) => {
     await openReady(app, browser, screen);
@@ -60,17 +60,13 @@ describe("vue host and guest", () => {
     });
   });
 
-  test(
-    "the guest calls the host save function",
-    { tags: ["known-defect"], fail: "Frame.vue drops props that are not src or sandbox" },
-    async ({ app, browser, screen }) => {
-      await openReady(app, browser, screen);
-      await guestFrame(browser).getByRole("button", "Call the host save function").tap();
-      await expect(screen.getByTestId("vue-calls")).toContainText('"kind": "save"', {
-        timeout: 10_000,
-      });
-    },
-  );
+  test("the guest calls the host save function", async ({ app, browser, screen }) => {
+    await openReady(app, browser, screen);
+    await guestFrame(browser).getByRole("button", "Call the host save function").tap();
+    await expect(screen.getByTestId("vue-calls")).toContainText('"kind": "save"', {
+      timeout: 10_000,
+    });
+  });
 
   test("an event in each direction", async ({ app, browser, screen }) => {
     await openReady(app, browser, screen);
@@ -132,13 +128,49 @@ describe("vue host and guest", () => {
     });
   });
 
-  test(
-    "the published dist exports a usable Frame component",
-    { tags: ["known-defect"], fail: "bun build copies Frame.vue as an asset and exports its path" },
-    async () => {
+  test("the published dist exports a usable Frame component", async () => {
+    const { GlobalRegistrator } = await import("@happy-dom/global-registrator");
+    GlobalRegistrator.register();
+    try {
       const mod = await import("@zomme/frame-vue");
-      expect(typeof mod.Frame).not.toBe("string");
+      expect(typeof mod.Frame).toBe("object");
       expect(mod.Frame).toBeTruthy();
-    },
-  );
+    } finally {
+      GlobalRegistrator.unregister();
+    }
+  });
+
+  test("numbers, booleans and api-url keep their type, and HTML attributes stay on the element", async ({
+    app,
+    browser,
+    screen,
+  }) => {
+    await openReady(app, browser, screen);
+    const props = await guestFrame(browser).getByTestId("guest-props").textContent();
+    expect(props).toContain('"count": 2');
+    expect(props).toContain('"enabled": true');
+    expect(props).toContain('"apiUrl": "https://api.example.com"');
+    expect(props).not.toContain('"api-url"');
+    // HTML attributes stay on the element as Vue puts them (see report:
+    // @zomme/frame 1.3.0 collects every attribute of <z-frame> into the
+    // page's props, so the component cannot keep them out of the guest).
+    const html = await browser.evaluate<string>(
+      `(() => {
+        const el = document.querySelector('z-frame');
+        return [el.getAttribute('class'), el.getAttribute('id'), el.getAttribute('data-kind'), el.getAttribute('aria-label')].join('|');
+      })()`,
+    );
+    expect(html).toBe("vue-host-frame|the-frame|host|frame");
+  });
+
+  test("taking a property out reaches the guest", async ({ app, browser, screen }) => {
+    await openReady(app, browser, screen);
+    await screen.getByRole("button", "Remove the user").tap();
+    await expect
+      .poll(async () => {
+        const props = await guestFrame(browser).getByTestId("guest-props").textContent();
+        return props.includes('"name": "Ada"');
+      })
+      .toBe(false);
+  });
 });

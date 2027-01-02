@@ -148,8 +148,9 @@ export class AppComponent implements OnInit {
       console.log('Props updated:', props);
     });
 
-    // Listen to specific attribute changes
-    this.frameSDK.onAttr('theme', (newTheme) => {
+    // Listen to changes of specific properties
+    this.frameSDK.watchProps$(['theme']).subscribe((changes) => {
+      const [newTheme] = changes.theme;
       this.theme = newTheme;
     });
 
@@ -175,7 +176,7 @@ export class AppComponent implements OnInit {
 - `initialize()`: Initialize the SDK (called automatically)
 - `emit(event, data)`: Emit events to parent application
 - `on(event, handler)`: Listen to events from parent
-- `onAttr(attribute, handler)`: Listen to specific attribute changes
+- `watchProps$(propNames)`: Observable of changes of specific properties
 - `cleanup()`: Clean up subscriptions (called automatically on destroy)
 
 ### Router Synchronization

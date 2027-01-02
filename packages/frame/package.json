@@ -56,7 +56,6 @@
 	},
 	"devDependencies": {
 		"@e2e-dev/web": "0.17.2",
-		"@vue/compiler-sfc": "^3.5.13",
 		"@zomme/frame-react": "workspace:*",
 		"@zomme/frame-solid": "workspace:*",
 		"@zomme/frame-vue": "workspace:*",

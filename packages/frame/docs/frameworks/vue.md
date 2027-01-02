@@ -126,15 +126,16 @@ interface Props {
   theme: 'light' | 'dark';
 }
 
-const { emit, isReady, on, onAttr, props, sdkAvailable } = useFrameSDK<Props>();
+const { emit, isReady, on, props, sdkAvailable, watchProps } = useFrameSDK<Props>();
 
 // Listen to events from parent
 on('refresh', () => {
   console.log('Parent requested refresh');
 });
 
-// Listen to specific attribute changes
-onAttr('theme', (newTheme) => {
+// Listen to changes of specific properties
+watchProps(['theme'], (changes) => {
+  const [newTheme] = changes.theme;
   console.log('Theme changed:', newTheme);
 });
 
@@ -237,18 +238,18 @@ onUnmounted(() => {
 });
 ```
 
-#### onAttr(attrName: string, handler: (value: unknown) => void)
+#### watchProps(propNames: K[], handler: (changes: PropChanges<T, K>) => void)
 
 | Parameters | Returns | Description |
 |------------|---------|-------------|
-| `attrName`: Attribute name, `handler`: Callback function | `() => void` (cleanup function) | Listens to changes in a specific attribute from the parent frame. Automatically updates the `props` object and calls the handler. |
+| `propNames`: Property names to watch, `handler`: Callback function | `() => void` (cleanup function) | Calls the handler with the changes of the watched properties. Each entry is `[newValue, oldValue]`. |
 
 ```typescript
-const { onAttr } = useFrameSDK();
+const { watchProps } = useFrameSDK();
 
-onAttr('theme', (newTheme) => {
+watchProps(['theme'], (changes) => {
+  const [newTheme] = changes.theme;
   console.log('Theme changed to:', newTheme);
-  // props.theme is already updated
 });
 ```
 
