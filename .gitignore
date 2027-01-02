@@ -50,6 +50,6 @@ coverage/
 .angular/
 
 # Misc
+.tmp/
 *.log
 .cache/
-.e2e/

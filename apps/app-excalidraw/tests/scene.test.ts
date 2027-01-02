@@ -6,8 +6,8 @@ import {
   mergeScene,
   newDiagram,
   picturesToSave,
-  withGoneShapes,
   type Shape,
+  withGoneShapes,
   withUniqueIds,
 } from "../src/scene";
 
