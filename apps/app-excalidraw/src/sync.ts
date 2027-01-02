@@ -6,15 +6,8 @@ import { type Content, contentOfScene, isSameContent, mergeScene, type Shape } f
 
 /** How long a change waits for the next one before it goes to the host. */
 const SEND_DELAY_MS = 80;
-/** The app answers `ok` to a change that comes while it still writes a diagram of
- *  the assistant, and drops it (`suppressSave`). That can last until shortly after
- *  the new scene is here: what was sent in this time is sent once more after it. */
-const REPEAT_AFTER_MS = 1_000;
-/** It drops a change also while it reads the file again, just before the new scene
- *  comes: what was sent in this time can be missing there by mistake. Shorter than
- *  the 400 ms the app waits before it writes: a stroke that the person gave up for
- *  the file on the disk is older. */
-const MAYBE_DROPPED_MS = 300;
+/** How long a report that the app did not take waits before it goes once more. */
+const RETRY_AFTER_MS = 400;
 
 /** The settings of the canvas, in the list of what the host has. No shape has these ids. */
 const SETTINGS = [
@@ -58,34 +51,68 @@ const contentOfCanvas = (canvas: Canvas) => {
   return content;
 };
 
+/** Who made the change that a report tells. */
+export type Author = "assistant" | "person";
+
+/** What was given to the host: always the whole canvas. */
+interface Report {
+  content: Content;
+  by: Author;
+}
+
 export function createSync(page: {
   /** What is on the canvas now. */
   canvas: () => Canvas;
-  /** Gives the canvas to the host. */
-  save: () => void;
+  /** Gives the canvas to the host. It answers `dropped` when it did not take it. */
+  save: (by: Author) => unknown;
 }) {
-  /** What the host and the canvas both had last. */
-  let told = new Map<string, string>();
-  /** What was `told` before each send of the last moments. */
-  let toldBefore: { at: number; content: Content }[] = [];
+  /** What the host has: its last scene, or the last report that it took. */
+  let confirmed: Content = new Map<string, string>();
+  /** The reports that have no answer yet, the oldest first. */
+  let sent: Report[] = [];
+  /** The last report that the host did not take, until the next one. */
+  let dropped: Report | undefined;
   /** What waits for `sendTimer`. */
   let queued: Content | undefined;
   let sendTimer: ReturnType<typeof setTimeout> | undefined;
-  let repeatTimer: ReturnType<typeof setTimeout> | undefined;
   let hasLoaded = false;
-  let loadedAt = 0;
 
-  function send() {
+  /** What the host has when it takes all that was sent. */
+  const told = () => sent.at(-1)?.content ?? confirmed;
+
+  function sendIn(time: number) {
+    clearTimeout(sendTimer);
+    sendTimer = setTimeout(send, time);
+  }
+
+  function answered(report: Report, isTaken: boolean) {
+    const at = sent.indexOf(report);
+    // The host took a newer one, or gave another scene: this one says nothing more.
+    if (at < 0) return;
+    if (isTaken) {
+      confirmed = report.content;
+      sent = sent.slice(at + 1);
+      return;
+    }
+    sent = sent.filter((one) => one !== report);
+    dropped = report;
+    if (!queued) sendIn(RETRY_AFTER_MS);
+  }
+
+  function send(by: Author = "person") {
     clearTimeout(sendTimer);
     queued = undefined;
     if (!hasLoaded) return;
-    toldBefore = toldBefore.filter(({ at }) => at > Date.now() - MAYBE_DROPPED_MS);
-    toldBefore.push({ at: Date.now(), content: told });
-    told = contentOfCanvas(page.canvas());
-    page.save();
-    clearTimeout(repeatTimer);
-    const left = loadedAt + REPEAT_AFTER_MS - Date.now();
-    if (left > 0) repeatTimer = setTimeout(page.save, left);
+    const content = contentOfCanvas(page.canvas());
+    if (isSameContent(content, told())) return;
+    const isAgain = dropped !== undefined && isSameContent(content, dropped.content);
+    const report: Report = { content, by: isAgain ? (dropped as Report).by : by };
+    dropped = undefined;
+    sent.push(report);
+    (async () => page.save(report.by))().then(
+      (answer) => answered(report, !(answer as { dropped?: unknown } | undefined)?.dropped),
+      () => answered(report, false),
+    );
   }
 
   return {
@@ -95,7 +122,7 @@ export function createSync(page: {
     changed(canvas: Canvas, hasReleased: boolean) {
       if (!hasLoaded) return;
       const content = contentOfCanvas(canvas);
-      if (isSameContent(content, told)) {
+      if (isSameContent(content, told())) {
         clearTimeout(sendTimer);
         queued = undefined;
         return;
@@ -106,8 +133,7 @@ export function createSync(page: {
       if (hasReleased) return send();
       if (queued && isSameContent(content, queued)) return;
       queued = content;
-      clearTimeout(sendTimer);
-      sendTimer = setTimeout(send, SEND_DELAY_MS);
+      sendIn(SEND_DELAY_MS);
     },
 
     /**
@@ -121,13 +147,11 @@ export function createSync(page: {
       incoming: Partial<Record<SettingKey, unknown>>,
       inHand: ReadonlySet<string>,
     ) {
-      clearTimeout(repeatTimer);
       const own = page.canvas();
-      const recent = toldBefore.filter(({ at }) => at > Date.now() - MAYBE_DROPPED_MS);
-      const known = recent[0]?.content ?? told;
+      // A report with no answer can be in this scene or not.
+      const contents = [confirmed, ...sent.map(({ content }) => content)];
       // One that the page told a moment ago, and has no more, is one that the person deleted.
       const [here, there] = [contentOfScene(own.shapes), contentOfScene(shapes)];
-      const contents = [told, ...recent.map(({ content }) => content)];
       const isDeleted = ({ id }: Shape) =>
         !here.has(id) &&
         there.has(id) &&
@@ -153,16 +177,16 @@ export function createSync(page: {
         shapes: mergeScene(
           shapes.filter((shape) => !isDeleted(shape)),
           own.shapes,
-          known,
+          confirmed,
           inHand,
         ),
       };
       // From here on the host has this scene; what the person did besides is news.
-      told = new Map<string, string>(contentOfScene(shapes));
-      for (const [id, text] of toldValues) told.set(id, text);
-      toldBefore = [];
+      confirmed = new Map([...contentOfScene(shapes), ...toldValues]);
+      // The editor can say nothing when the scene changes nothing on the canvas.
+      if (sent.length > 0 || dropped) sendIn(SEND_DELAY_MS);
+      sent = [];
       hasLoaded = true;
-      loadedAt = Date.now();
       return nextCanvas;
     },
   };

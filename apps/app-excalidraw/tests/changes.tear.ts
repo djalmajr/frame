@@ -3,8 +3,8 @@
 //
 // `createSync` is the real one, with its timers on the clock of the test. The canvas is a
 // value in memory. The host writes what the page gives it, and reads the file again when
-// another program changed it. It can lose what it received in the last moments before that
-// (`MAYBE_DROPPED_MS` in sync.ts says when).
+// another program changed it. Its answer can come late, or say `dropped`: the page
+// goes again after a short wait, or after the next scene.
 //
 // Invariants, once all is quiet:
 // 1. change-lost: the last thing that the person did with a shape or with the background is
@@ -23,10 +23,6 @@ const MAX_STEPS = 60;
 const IDS = ["a", "b", "c"];
 const COLORS = ["#ffffff", "#ffc9c9", "#a5d8ff"];
 const BACKGROUND = "background";
-/** What was sent in this time does not count as known by the host (`sync.ts`). */
-const LAST_MOMENTS_MS = 300;
-/** How long after the person did it a change can be sent. */
-const SENT_AFTER_MS = 80;
 
 type Change =
   | { kind: "put"; id: string }
@@ -54,6 +50,8 @@ interface Page {
   file: Canvas;
   /** The file before each write of the page, and whether the page knew its background. */
   before: { at: number; file: Canvas; isSilent: boolean }[];
+  /** Answers the host owes, in the order the reports went. */
+  answers: { fulfill: (value: unknown) => void; canvas: Canvas }[];
   /** The last scene said nothing of the background: the next one is news to the page. */
   isSilent: boolean;
   version: number;
@@ -84,6 +82,27 @@ function changed(canvas: Canvas, change: Change, version: number): Canvas {
   return { ...canvas, shapes: at < 0 ? [...shapes, shape] : canvas.shapes.with(at, shape) };
 }
 
+/** Answer the oldest report the host owes: taken, or `dropped`. */
+function answer(it: Page, dropped = false) {
+  const slot = it.answers.shift();
+  if (!slot) return;
+  it.before.shift();
+  if (!dropped) {
+    it.file = slot.canvas;
+    for (const [key, deed] of it.person)
+      if (valueIn(it.file, key) === deed.value) deed.isKnown = true;
+  }
+  slot.fulfill({ ok: true, ...(dropped ? { dropped: true } : {}) });
+}
+
+function answerAll(it: Page, dropped = false) {
+  while (it.answers.length > 0) answer(it, dropped);
+}
+
+async function endTask() {
+  for (let turn = 0; turn < 8; turn += 1) await Promise.resolve();
+}
+
 const page = host<Page, Act, void, ReturnType<typeof snapshot>>({
   clock: "virtual",
   open: async (ctx) => {
@@ -105,6 +124,7 @@ const page = host<Page, Act, void, ReturnType<typeof snapshot>>({
       },
       file: start,
       before: [],
+      answers: [],
       isSilent: false,
       version: 1,
       person: new Map(),
@@ -120,7 +140,8 @@ const page = host<Page, Act, void, ReturnType<typeof snapshot>>({
         if (!it.hasNews) it.problems.push("load-told-back");
         it.before.push({ at: Date.now(), file: it.file, isSilent: it.isSilent });
         it.isSilent = false;
-        it.file = it.canvas;
+        // The host owes an answer; only a taken one puts the canvas in the file.
+        return new Promise((fulfill) => it.answers.push({ fulfill, canvas: it.canvas }));
       },
     });
     show(it);
@@ -135,7 +156,8 @@ const page = host<Page, Act, void, ReturnType<typeof snapshot>>({
         if (valueIn(next, key) === valueIn(it.canvas, key)) break;
         it.canvas = next;
         const value = valueIn(next, key);
-        const recent = it.before.filter(({ at }) => at > Date.now() - LAST_MOMENTS_MS);
+        // Reports the host has not answered yet: their file does not have it.
+        const recent = it.before;
         const isBackground = key === BACKGROUND;
         it.other.delete(key);
         it.unsure.delete(key);
@@ -155,20 +177,21 @@ const page = host<Page, Act, void, ReturnType<typeof snapshot>>({
         break;
       }
       case "other": {
-        const lost = act.isLossy
-          ? it.before.find(({ at }) => at > Date.now() - LAST_MOMENTS_MS)
-          : undefined;
+        // The host drops the oldest report it owes, or takes it first.
+        const lost = act.isLossy ? it.before[0] : undefined;
+        if (act.isLossy && it.answers.length > 0) answer(it, true);
+        else answerAll(it);
+        // The messages come in order: the page reads the answer before the next scene.
+        await endTask();
         const file = lost?.file ?? it.file;
         const next = changed(file, act.change, ++it.version);
         const key = keyOf(act.change);
         if (valueIn(next, key) === valueIn(file, key)) break;
         const mine = it.person.get(key);
-        const age = mine ? Date.now() - mine.at : 0;
         const isMineNew =
-          mine !== undefined &&
-          ((!mine.isKnown && age < LAST_MOMENTS_MS) || mine.value !== valueIn(file, key));
+          mine !== undefined && (!mine.isKnown || mine.value !== valueIn(file, key));
         it.file = next;
-        const isAtLimit = age <= LAST_MOMENTS_MS + SENT_AFTER_MS;
+        const isAtLimit = it.answers.length > 0;
         if (it.unsure.has(key) || (mine && !isMineNew && !mine.isKnown && isAtLimit)) {
           // It depends on when it was sent: each of the two can stay.
           it.unsure.add(key);
@@ -184,7 +207,7 @@ const page = host<Page, Act, void, ReturnType<typeof snapshot>>({
           it.other.delete(key);
           if (mine.value === null) it.person.delete(key);
         }
-        const isQuiet = !it.before.some(({ at }) => at >= Date.now() - LAST_MOMENTS_MS);
+        const isQuiet = it.answers.length === 0 && it.before.length === 0;
         const hasAll = [...it.person].every(([id, { value }]) => valueIn(it.file, id) === value);
         it.hasNews = it.unsure.size > 0 || !(isQuiet && hasAll);
         show(it);
@@ -192,9 +215,18 @@ const page = host<Page, Act, void, ReturnType<typeof snapshot>>({
       }
       case "wait":
         await it.clock.advanceMs(act.ms);
+        answerAll(it);
         break;
       case "settle":
-        await it.clock.advanceMs(3_000);
+        // A dropped report goes again after a short wait; answer each round
+        // as taken, until nothing is owed.
+        for (let round = 0; round < 6; round += 1) {
+          answerAll(it);
+          await it.clock.advanceMs(600);
+          if (it.answers.length === 0) break;
+        }
+        answerAll(it);
+        await it.clock.advanceMs(1_000);
         it.isSettled = true;
         it.unsure.clear();
         break;
@@ -216,8 +248,13 @@ function show(it: Page) {
     it.isSilent ? {} : { background: it.file.background },
     new Set(),
   );
+  // A scene supersedes every report on its way.
+  it.answers = [];
   it.before = [];
   for (const [key, deed] of it.person) deed.isKnown ||= deed.value === valueIn(it.file, key);
+  // What the load kept over the file is the person's, and goes again.
+  if ([BACKGROUND, ...IDS].some((key) => valueIn(it.canvas, key) !== valueIn(it.file, key)))
+    it.hasNews = true;
   it.sync.changed(it.canvas, false);
 }
 

@@ -18,6 +18,7 @@ const saves = (browser: Browser) =>
       shapes: scene.elements.map(({ id, x }) => ({ id, x })),
     }))`,
   );
+const rawSaves = (browser: Browser) => browser.evaluate(`window.__host.saves`);
 const DRAWING = `(document.querySelector("z-frame").shadowRoot ?? document).querySelector("iframe") ?? document.querySelector("iframe")`;
 
 describe("the drawing tells every change of the person", () => {
@@ -176,5 +177,70 @@ describe("the drawing tells every change of the person", () => {
     await expect
       .poll(async () => (await saves(browser as never)).at(-1)?.shapes.map(({ id }) => id))
       .toEqual([a, b, c]);
+  });
+
+  test("a scene from the assistant is one step of the undo, and the same shapes from the disk are none", async ({
+    browser,
+  }) => {
+    const run = (body: string) =>
+      browser.evaluate(`(async () => {
+      const frame = (${DRAWING});
+      const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+      ${body}
+      await wait(300);
+      const { elements } = await document.querySelector("z-frame").getScene();
+      return elements.map(({ id, x }) => \`\${id} at \${x}\`);
+    })()`);
+    const undo = () =>
+      run(`
+      for (const type of ["keydown", "keyup"]) {
+        const event = new frame.contentWindow.KeyboardEvent(type, { bubbles: true, cancelable: true, key: "z", code: "KeyZ", ctrlKey: true });
+        frame.contentDocument.querySelector(".excalidraw-container").dispatchEvent(event);
+      }`);
+    const generated = (from: string, x: number) =>
+      run(`
+      const original = window.__host.initial.elements[0];
+      const shape = (id, x, nonce) => ({ ...original, id, x, y: 100, index: undefined, version: 1, versionNonce: nonce });
+      window.__host.push({ appState: {}, elements: [shape("el-1", ${x}, 1), shape("el-2", ${x + 200}, 2)], files: {}, from: ${JSON.stringify(from)} });
+    `);
+    const start = await run("");
+    const first = ["el-1 at 100", "el-2 at 300"];
+    const second = ["el-1 at 500", "el-2 at 700"];
+    // Each diagram begins again at the same ids.
+    expect(await generated("assistant", 100)).toEqual(first);
+    expect(await generated("assistant", 500)).toEqual(second);
+    expect(await undo()).toEqual(first);
+    expect(await undo()).toEqual(start);
+    expect(await generated("disk", 500)).toEqual(second);
+    expect(await undo()).toEqual(second);
+  });
+
+  test("the report of a diagram says it was the assistant", async ({ browser }) => {
+    await browser.evaluate(`(async () => {
+      await document.querySelector("z-frame").applyMermaid({ mermaid: "graph TD\\n  A --> B", mode: "append" });
+      await new Promise((done) => setTimeout(done, 300));
+      return null;
+    })()`);
+    const all = (await rawSaves(browser as never)) as { by?: string }[];
+    const last = all.at(-1);
+    expect(last?.by).toBe("assistant");
+  });
+
+  test("an old drawing that the canvas corrects on opening tells nothing", async ({ browser }) => {
+    await browser.evaluate(`(async () => {
+      const original = window.__host.initial.elements[0];
+      window.__host.push({
+        appState: { viewBackgroundColor: "#ffffff" },
+        elements: [
+          { ...original, id: "old-rect", width: 0, height: 0, index: "a0" },
+          { ...original, id: "old-line", type: "line", x: 50, y: 60, width: 80, height: 60, points: [[10, 10], [80, 60]], index: "a1" },
+        ],
+        files: {},
+        from: "disk",
+      });
+      await new Promise((done) => setTimeout(done, 500));
+      return null;
+    })()`);
+    expect(await saves(browser as never)).toEqual([]);
   });
 });

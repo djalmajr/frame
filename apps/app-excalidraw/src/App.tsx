@@ -12,8 +12,8 @@ import { frameSDK, useFrameSDK } from "@zomme/frame-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   contentOfScene,
-  departureFor,
   type Departure,
+  departureFor,
   isSameContent,
   newDiagram,
   picturesToSave,
@@ -22,7 +22,7 @@ import {
   withNewNonce,
   withUniqueIds,
 } from "./scene";
-import { createSync } from "./sync";
+import { type Author, createSync } from "./sync";
 
 interface Scene {
   appState?: Record<string, unknown>;
@@ -30,6 +30,10 @@ interface Scene {
   /** Binary blobs backing image elements (Excalidraw's top-level `files` map),
    *  keyed by fileId. Must round-trip or images reopen broken. */
   files?: Record<string, unknown>;
+  /** In a scene of the host: whether the assistant wrote it. "disk" is anybody else. */
+  from?: "assistant" | "disk";
+  /** In a report to the host: who made the change. */
+  by?: Author;
 }
 
 /**
@@ -237,10 +241,10 @@ export function App() {
           shapes: apiRef.current.getSceneElements(),
         };
       },
-      save: () => {
+      save: (by) => {
         const api = apiRef.current;
         const appState = api.getAppState();
-        void propsRef.current.save?.({
+        return propsRef.current.save?.({
           appState: {
             viewBackgroundColor: appState.viewBackgroundColor,
             gridSize: appState.gridSize,
@@ -250,6 +254,7 @@ export function App() {
           elements: api.getSceneElements(),
           // Persist image blobs alongside elements so images survive a reopen.
           files: picturesToSave(api.getFiles(), api.getSceneElements(), departures.current),
+          by,
         });
       },
     }),
@@ -323,7 +328,10 @@ export function App() {
 
     // What the assistant drew, and the drawing without it.
     const now = contentOfScene(canvas);
-    const diagram = newDiagram(raw, restored, now);
+    const diagram =
+      scene.from === "disk"
+        ? { isWholeFile: false, shapes: new Set<string>() }
+        : newDiagram(raw, restored, now);
     const isStep = !first && (diagram.isWholeFile || diagram.shapes.size > 0);
     const rest = diagram.isWholeFile ? canvas : next.filter(({ id }) => !diagram.shapes.has(id));
 
@@ -391,6 +399,8 @@ export function App() {
         return { ok: false, mode, added: 0, removed: 0, error: "Mermaid produced no shapes" };
       }
 
+      // What the person did until now goes first, as it is theirs.
+      sync.send();
       const current = (api.getSceneElements?.() ?? []) as AnyElement[];
       const selectedIds: Record<string, true> =
         (api.getAppState?.()?.selectedElementIds as Record<string, true>) ?? {};
@@ -453,7 +463,7 @@ export function App() {
       api.scrollToContent?.(placed as never, { fitToContent: true, animate: true });
       // Persist immediately (don't wait on the coalesced onChange) so a quick
       // tab switch right after generating can't drop it.
-      sync.send();
+      sync.send("assistant");
 
       return { ok: true, mode: effectiveMode, added: placed.length, removed };
     },
